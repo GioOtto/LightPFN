@@ -68,8 +68,16 @@ def test_input_errors_and_nan_support(task):
     np.testing.assert_allclose(P.sum(1), 1, atol=1e-6)
     with pytest.raises(ValueError, match="features"):
         clf.predict(X[:, :2])
-    with pytest.raises(ValueError, match="infinity"):
-        clf.predict([[0, np.inf, 1]])
+    # an infinite cell is a missing one, in fit and in predict
+    Xq = X[:5].copy()
+    Xq[0, 1], Xq[1, 2] = np.inf, -np.inf
+    Xn = Xq.copy()
+    Xn[~np.isfinite(Xn)] = np.nan
+    np.testing.assert_array_equal(clf.predict_proba(Xq), clf.predict_proba(Xn))
+    assert np.isinf(Xq[0, 1])  # the caller's array is left as it was
+    Xi, Xm = X.copy(), X.copy()
+    Xi[2, 0], Xm[2, 0] = -np.inf, np.nan
+    np.testing.assert_array_equal(clone(clf).fit(Xi, y).predict_proba(X), clone(clf).fit(Xm, y).predict_proba(X))
     # above 10 classes the classifier builds balanced class hierarchies instead of failing
     many = clone(clf).fit(X, np.arange(len(y)) % 12)
     P = many.predict_proba(X)
@@ -332,3 +340,38 @@ def test_uncached_context_is_released_on_prediction_error(task, monkeypatch):
     assert clf.predict_proba(X[:3]).shape == (3, 2)
     clf.set_params(cache_context=True).fit(X, y)
     assert clf._uncached_data is None and clf.members_
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_infinities_in_object_columns_and_float32_overflow_are_missing(regression):
+    """2.0.1: a numeric infinity in a categorical DataFrame column is a missing value, not a level, and values beyond
+    the float32 range become missing instead of raising when warnings are errors."""
+    import warnings
+
+    import pandas as pd
+
+    from lightpfn import LightPFNRegressor
+    from test_regressor_api import network as reg_network
+
+    rng = np.random.default_rng(4)
+    n = 40
+    base = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n),
+                         "c": pd.Series(rng.choice(["x", "y", "z"], n), dtype=object)})
+    y = base["a"].to_numpy() + 0.1 * rng.normal(size=n) if regression else np.where(base["a"] > 0, "yes", "no")
+    est = (lambda: LightPFNRegressor(model=reg_network(), device="cpu", precision="fp32", random_state=1)) \
+        if regression else (lambda: LightPFNClassifier(model=small_model(), device="cpu", n_estimators=2, random_state=1))
+    predict = "predict" if regression else "predict_proba"
+    with_inf, with_nan = base.copy(), base.copy()
+    with_inf.loc[[1, 5], "c"], with_nan.loc[[1, 5], "c"] = np.inf, np.nan
+    with_inf.loc[3, "b"], with_nan.loc[3, "b"] = 1e40, np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        a = getattr(est().fit(with_inf, y), predict)(with_inf)
+        b = getattr(est().fit(with_nan, y), predict)(with_nan)
+        arr = base[["a", "b"]].to_numpy(dtype=np.float64)
+        arr_big, arr_nan = arr.copy(), arr.copy()
+        arr_big[2, 1], arr_nan[2, 1] = -1e40, np.nan
+        c = getattr(est().fit(arr_big, y), predict)(arr_big)
+        d = getattr(est().fit(arr_nan, y), predict)(arr_nan)
+    np.testing.assert_array_equal(a, b)
+    np.testing.assert_array_equal(c, d)

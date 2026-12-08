@@ -233,12 +233,12 @@ def _numpy_blocks(X, columns):
 
 
 def _auto_column(v, max_levels):
-    """auto_categorical of one column's values (a NumPy array; NaN ignored)."""
+    """auto_categorical of one column's values (a NumPy array; NaN and infinities ignored, as missing values)."""
     if v.dtype.kind not in "biuf":
         v = np.asarray(v, dtype=np.float64)
     if v.dtype.kind == "f":
-        v = v[~np.isnan(v)]
-        if not np.isfinite(v).all() or not np.all(v == np.floor(v)):
+        v = v[np.isfinite(v)]
+        if not np.all(v == np.floor(v)):
             return False
     if not len(v):
         return False
@@ -259,9 +259,9 @@ def _auto_column(v, max_levels):
 
 
 def auto_categorical(X, max_levels=AUTO_MAX_LEVELS):
-    """cat="auto": (m,) bool, DataFrame categorical dtypes plus numeric columns whose values (NaN ignored) are all
-    integers with 2..max_levels distinct values. A heuristic: integer-coded nominal columns are found, low-
-    cardinality ordinal or count columns are taken as categorical too (the categorical adapter still sees
+    """cat="auto": (m,) bool, DataFrame categorical dtypes plus numeric columns whose values (NaN and infinities
+    ignored, as missing values) are all integers with 2..max_levels distinct values. A heuristic: integer-coded
+    nominal columns are found, low-cardinality ordinal or count columns are taken as categorical too (the categorical adapter still sees
     their numerical value, so the cost of a false positive is small)."""
     if isinstance(max_levels, bool) or not isinstance(max_levels, Integral) or max_levels < 2:
         raise ValueError("max_levels must be an integer >= 2")
@@ -291,8 +291,8 @@ def auto_categorical(X, max_levels=AUTO_MAX_LEVELS):
         # Vectorized screen per dtype block; columns whose integer range exceeds the bound need an exact
         # count and go through the per-column path, as do the empty and float columns with non-integers.
         if dtype.kind == "f":
-            nan = np.isnan(A)
-            ok = ((np.isfinite(A) & (A == np.floor(A))) | nan).all(0) & (~nan).any(0)
+            nan = ~np.isfinite(A)  # infinities are missing values, as in fit and predict
+            ok = ((A == np.floor(A)) | nan).all(0) & (~nan).any(0)
             lo = np.where(nan, np.inf, A).min(0)
             hi = np.where(nan, -np.inf, A).max(0)
         else:
@@ -393,6 +393,22 @@ def _encode_shifted(column, fitted):
     return seconds.to_numpy(dtype=np.float64, na_value=np.nan).astype(np.float32)
 
 
+def _inf_to_nan(X):
+    """Infinite cells as missing values (NaN), which the network handles natively. The input is never modified:
+    a copy is made only when it holds an infinity, found by scanning row blocks of about 16M cells."""
+    if X.dtype.kind != "f" or not X.size:
+        return X
+    step = max(1, (1 << 24) // max(1, int(np.prod(X.shape[1:]))))
+    out = None
+    for s in range(0, len(X), step):
+        inf = np.isinf(X[s:s + step])
+        if inf.any():
+            if out is None:
+                out = np.array(X, copy=True)
+            out[s:s + step][inf] = np.nan
+    return X if out is None else out
+
+
 def _numeric_array(X):
     """A 2-D non-DataFrame input as a numeric NumPy array (which may hold more precision than float32), else None:
     other shapes and types are left to input validation."""
@@ -473,12 +489,20 @@ def _encode_frame(X, categories, origins=None):
     return pd.DataFrame(out, index=X.index, columns=X.columns, copy=False)
 
 
+def _finite_levels(categories):
+    """Categories without numeric infinities: an infinite value is a missing one, so it never becomes a level (the
+    string "inf" stays a level)."""
+    inf = np.fromiter((isinstance(v, (float, np.floating)) and np.isinf(v) for v in categories), bool, len(categories))
+    return categories[~inf] if inf.any() else categories
+
+
 def _fit_categories(X):
     """{column position: categories} of the categorical columns of a training DataFrame, in pandas order (a
-    category dtype keeps its own categories and order, unused ones included)."""
+    category dtype keeps its own categories and order, unused ones included); numeric infinities are not levels."""
     import pandas as pd
 
-    return {j: dtype.categories if isinstance(dtype, pd.CategoricalDtype) else X.iloc[:, j].astype("category").cat.categories
+    return {j: _finite_levels(dtype.categories if isinstance(dtype, pd.CategoricalDtype)
+                              else X.iloc[:, j].astype("category").cat.categories)
             for j, dtype in enumerate(X.dtypes) if _is_categorical(dtype)}
 
 
@@ -733,16 +757,18 @@ class LightPFNClassifier(ClassifierMixin, BaseEstimator):
         self.categories_ = {}
         self._frame_columns = X.columns.copy() if _is_frame(X) else None
         self.column_origins_ = {}
-        if _is_frame(X):
-            # categories of the training rows, in pandas order (a category dtype keeps its own order)
-            self.categories_ = _fit_categories(X)
-            self.column_origins_ = _fit_origins(X)
-            X = _encode_frame(X, self.categories_, self.column_origins_)
-        else:
-            A = _numeric_array(X)
-            self.column_origins_ = _fit_array_origins(A)
-            X = _apply_array_origins(X, A, self.column_origins_)
-        X, y = validate_data(self, X, y, dtype=np.float32, ensure_all_finite="allow-nan")
+        with np.errstate(over="ignore"):  # values beyond float32 become infinite, then missing
+            if _is_frame(X):
+                # categories of the training rows, in pandas order (a category dtype keeps its own order)
+                self.categories_ = _fit_categories(X)
+                self.column_origins_ = _fit_origins(X)
+                X = _encode_frame(X, self.categories_, self.column_origins_)
+            else:
+                A = _numeric_array(X)
+                self.column_origins_ = _fit_array_origins(A)
+                X = _apply_array_origins(X, A, self.column_origins_)
+            X, y = validate_data(self, X, y, dtype=np.float32, ensure_all_finite=False)
+        X = _inf_to_nan(X)  # an infinite cell is a missing one
         check_classification_targets(y)
         self.is_categorical_ = np.zeros(X.shape[1], bool)
         self.is_categorical_[list(self.categories_)] = True
@@ -1550,11 +1576,13 @@ class LightPFNClassifier(ClassifierMixin, BaseEstimator):
             # and a reordered numeric column must never use another column's categories.
             raise ValueError("The feature names must match those passed during fit, in the same order.")
         origins = getattr(self, "column_origins_", None)
-        if _is_frame(X) and X.shape[1] == len(self.is_categorical_):
-            X = _encode_frame(X, self.categories_, origins)
-        elif not _is_frame(X) and origins is not None:
-            X = _apply_array_origins(X, _numeric_array(X), origins)
-        return validate_data(self, X, reset=False, dtype=np.float32, ensure_all_finite="allow-nan")
+        with np.errstate(over="ignore"):  # values beyond float32 become infinite, then missing
+            if _is_frame(X) and X.shape[1] == len(self.is_categorical_):
+                X = _encode_frame(X, self.categories_, origins)
+            elif not _is_frame(X) and origins is not None:
+                X = _apply_array_origins(X, _numeric_array(X), origins)
+            X = validate_data(self, X, reset=False, dtype=np.float32, ensure_all_finite=False)
+        return _inf_to_nan(X)
 
     def _predict_proba_encoded(self, X):
         active_cols = getattr(self, "_active_cols_", None)

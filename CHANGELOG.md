@@ -2,6 +2,20 @@
 
 All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
 
+## 2.0.1 (2026-12-08)
+
+Same weights and Hugging Face revision as 2.0.0; predictions on finite inputs are unchanged.
+
+- Infinite feature values are now treated as missing values, in `fit` and in prediction, for both estimators.
+  2.0.0 raised `ValueError` on them. `auto_categorical` ignores infinities like NaN, and numeric infinities in
+  categorical DataFrame columns are missing values instead of category levels.
+- New `lightpfn.warmup(device)`: compiles the Triton kernel variants that the default configurations reach on the
+  CUDA path, once, on synthetic tables drawn from a fixed seed, without changing the global random states. Without
+  it, the first fit or prediction that needs a variant compiles it, which adds one to several seconds on a fresh
+  machine or container. A rare shape can still compile a kernel on first use.
+- Feature values beyond the float32 range become infinite on conversion, and so missing, instead of raising a
+  floating-point overflow error when warnings are errors.
+
 ## 2.0.0 (2026-12-08)
 
 - New default weights for GPU inference, with a 27.5M-parameter classifier and a 27.7M-parameter
