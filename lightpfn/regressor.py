@@ -47,6 +47,7 @@ from lightpfn.sklearn import (
     _dynamic_gpu_group,
     _gpu_query_rows,
     _encode_frame,
+    _inf_to_nan,
     _fast_fp16,
     _fit_array_origins,
     _fit_categories,
@@ -286,15 +287,17 @@ class V15Regressor:
 
     def _validate_x(self, X):
         origins = getattr(self, "column_origins_", None)
-        if not _is_frame(X) and origins is not None:
-            X = _apply_array_origins(X, _numeric_array(X), origins)
-        if _is_frame(X):
-            if self._frame_columns is not None and not self._frame_columns.equals(X.columns):
-                raise ValueError("The feature names must match those passed during fit, in the same order.")
-            X = _encode_frame(X, self.categories_, origins).to_numpy(dtype=np.float32, copy=True)
-        X = np.asarray(X, dtype=np.float32)
-        if X.ndim != 2 or X.shape[1] != getattr(self, "_in_width_", len(self.cat_)) or not len(X) or np.isinf(X).any():
-            raise ValueError("invalid regression X: a non-empty 2-D array of the fitted width, without infinities")
+        if _is_frame(X) and self._frame_columns is not None and not self._frame_columns.equals(X.columns):
+            raise ValueError("The feature names must match those passed during fit, in the same order.")
+        with np.errstate(over="ignore"):  # values beyond float32 become infinite, then missing
+            if not _is_frame(X) and origins is not None:
+                X = _apply_array_origins(X, _numeric_array(X), origins)
+            if _is_frame(X):
+                X = _encode_frame(X, self.categories_, origins).to_numpy(dtype=np.float32, copy=True)
+            X = np.asarray(X, dtype=np.float32)
+        if X.ndim != 2 or X.shape[1] != getattr(self, "_in_width_", len(self.cat_)) or not len(X):
+            raise ValueError("invalid regression X: a non-empty 2-D array of the fitted width")
+        X = _inf_to_nan(X)  # an infinite cell is a missing one
         cols = getattr(self, "_active_cols_", None)
         # the only place query columns are selected: every encoded-table path starts here
         return X if cols is None else np.ascontiguousarray(X[:, cols])
@@ -332,17 +335,19 @@ class V15Regressor:
         self.categories_ = {}
         self._frame_columns = X.columns.copy() if _is_frame(X) else None
         self.column_origins_ = {}
-        if _is_frame(X):
-            self.categories_ = _fit_categories(X)
-            self.column_origins_ = _fit_origins(X)
-            X = _encode_frame(X, self.categories_, self.column_origins_).to_numpy(dtype=np.float32, copy=True)
-        else:
-            A = _numeric_array(X)
-            self.column_origins_ = _fit_array_origins(A)
-            X = _apply_array_origins(X, A, self.column_origins_)
-        X, y = np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float64)
-        if X.ndim != 2 or X.shape[1] < 1 or y.shape != (len(X),) or not len(y) or not np.isfinite(y).all() or np.isinf(X).any():
+        with np.errstate(over="ignore"):  # values beyond float32 become infinite, then missing
+            if _is_frame(X):
+                self.categories_ = _fit_categories(X)
+                self.column_origins_ = _fit_origins(X)
+                X = _encode_frame(X, self.categories_, self.column_origins_).to_numpy(dtype=np.float32, copy=True)
+            else:
+                A = _numeric_array(X)
+                self.column_origins_ = _fit_array_origins(A)
+                X = _apply_array_origins(X, A, self.column_origins_)
+            X, y = np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float64)
+        if X.ndim != 2 or X.shape[1] < 1 or y.shape != (len(X),) or not len(y) or not np.isfinite(y).all():
             raise ValueError("finite regression targets must match X")
+        X = _inf_to_nan(X)  # an infinite cell is a missing one
         self.cat_ = np.zeros(X.shape[1], bool) if cat is None else np.asarray(cat, bool)
         if self.cat_.shape != (X.shape[1],):
             raise ValueError("invalid categorical mask")

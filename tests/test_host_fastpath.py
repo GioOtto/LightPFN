@@ -25,8 +25,8 @@ def ref_auto(X, max_levels=20):
         if v.dtype.kind not in "biuf":
             v = np.asarray(v, dtype=np.float64)
         if v.dtype.kind == "f":
-            v = v[~np.isnan(v)]
-            if not np.isfinite(v).all() or not np.all(v == np.floor(v)):
+            v = v[np.isfinite(v)]  # NaN and infinities are missing values (2.0.1)
+            if not np.all(v == np.floor(v)):
                 continue
         if not len(v):
             continue

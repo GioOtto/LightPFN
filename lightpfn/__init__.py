@@ -1,7 +1,7 @@
 """LightPFN: compact tabular inference, pretrained only on synthetic data."""
 
-__version__ = "2.0.0"
-__all__ = ["Config", "LightPFN", "LightPFNClassifier", "LightPFNRegressor", "load_model", "load_pretrained", "save_model", "__version__"]
+__version__ = "2.0.1"
+__all__ = ["Config", "LightPFN", "LightPFNClassifier", "LightPFNRegressor", "load_model", "load_pretrained", "save_model", "warmup", "__version__"]
 
 
 def __getattr__(name):
@@ -19,6 +19,8 @@ def __getattr__(name):
     elif name == "LightPFNRegressor":
         from lightpfn.regressor import LightPFNRegressor
         value = LightPFNRegressor
+    elif name == "warmup":
+        from lightpfn._warmup import warmup as value
     elif name in ("load_model", "load_pretrained", "save_model"):
         from lightpfn import checkpoint
         value = getattr(checkpoint, name)

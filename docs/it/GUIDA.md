@@ -133,7 +133,11 @@ esplicita di Vulkan richiede un checkpoint compatibile. [Compatibilità con Vulk
 `precision="auto"` usa fp16 nei percorsi CUDA/ROCm compatibili per contesti di almeno 2.048 celle
 e fp32 negli altri casi. Usa `precision="fp32"` per imporre la precisione piena. La scelta esplicita
 di `"fp16"` richiede un dispositivo CUDA/ROCm per il fit. I percorsi ottimizzati per CUDA su NVIDIA
-possono usare Triton quando disponibile, con ripiego su PyTorch.
+possono usare Triton quando disponibile, con ripiego su PyTorch. Triton compila ogni variante di
+kernel al primo utilizzo e la conserva nella sua cache su disco, quindi i primi fit su una macchina o
+un container nuovi sono più lenti. `lightpfn.warmup()` (oppure `lightpfn.warmup("cuda:1")`) compila
+subito, su tabelle sintetiche, le varianti usate dalle configurazioni predefinite e non modifica gli stati
+globali dei generatori casuali; sui dispositivi senza Triton termina subito.
 
 | Variabile d'ambiente | Effetto |
 |---|---|

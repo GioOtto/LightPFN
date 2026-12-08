@@ -91,6 +91,15 @@ trova Vulkan per questi checkpoint, ripiega sulla CPU con un avviso. [Compatibil
 
 ## Risultati
 
+### Run ufficiali di TabArena e BeyondArena
+
+I maintainer di TabArena hanno rieseguito LightPFN 2 (2.0.0) con la pipeline ufficiale su tutti gli 816 split di
+TabArena-v0.1 e tutti i 2.000 split di BeyondArena `core2k`: **1.619 Elo, 21° su 117** su TabArena e **1.214 Elo,
+16° su 50** su BeyondArena ([autogluon/tabarena#779](https://github.com/autogluon/tabarena/pull/779)). Diversi
+default di inferenza sono stati scelti o verificati sulle suite Lite qui sotto: otto membri, il regressore senza
+boosting dei residui, il contesto GPU di base di 200.000 righe e il budget adattivo oltre quella dimensione, e la
+selezione a 500 feature. I pesi della rete sono stati scelti solo sui dati di sviluppo.
+
 ### TabArena-Lite
 
 Abbiamo eseguito LightPFN 2 su una RTX PRO 6000 e combinato i risultati con quelli già disponibili nello

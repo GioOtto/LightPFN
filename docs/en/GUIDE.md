@@ -125,6 +125,10 @@ warning if auto selects Vulkan. Explicit Vulkan requires a compatible checkpoint
 `precision="auto"` uses fp16 on supported CUDA/ROCm paths for contexts of at least 2,048 cells and
 fp32 otherwise. Use `precision="fp32"` to force full precision. Explicit `"fp16"` requires a CUDA/ROCm
 fit device. Optimized NVIDIA CUDA paths can use Triton when available, with PyTorch fallbacks.
+Triton compiles each kernel variant on its first use and keeps it in its disk cache, so the first fits on a
+fresh machine or container are slower. `lightpfn.warmup()` (optionally `lightpfn.warmup("cuda:1")`)
+compiles the variants that the default configurations reach up front, on synthetic tables, and leaves the global
+random states unchanged; on devices without Triton it returns at once.
 
 | Environment variable | Effect |
 |---|---|

@@ -86,6 +86,26 @@ def test_target_shape(target, match):
         LightPFNRegressor(model=network(), device='cpu').fit(task()[0], target)
 
 
+def test_infinite_cells_are_missing():
+    """lightpfn 2.0.0 raised on an infinite feature value; since 2.0.1 it is a missing one, in fit and in predict."""
+    x, y = task()
+    xi, xm = x.copy(), x.copy()
+    xi[1, 0], xi[4, 2] = np.inf, -np.inf
+    xm[1, 0], xm[4, 2] = np.nan, np.nan
+    q = x[:6].copy()
+    q[0, 3] = -np.inf
+    qn = q.copy()
+    qn[0, 3] = np.nan
+    model = network()
+    a = LightPFNRegressor(model=model, device='cpu', precision='fp32', random_state=7).fit(xi, y)
+    b = LightPFNRegressor(model=model, device='cpu', precision='fp32', random_state=7).fit(xm, y)
+    np.testing.assert_array_equal(a.predict(q), b.predict(qn))
+    assert np.isinf(xi[1, 0]) and np.isinf(q[0, 3])  # the caller's arrays are left as they were
+    frame = pd.DataFrame(xi, columns=list('abcd'))
+    c = LightPFNRegressor(model=model, device='cpu', precision='fp32', random_state=7).fit(frame, y)
+    np.testing.assert_array_equal(c.predict(pd.DataFrame(q, columns=list('abcd'))), b.predict(qn))
+
+
 @pytest.mark.parametrize('value', ['bad', True, float('nan')])
 def test_invalid_log_skew(value):
     with pytest.raises(ValueError, match='log_skew'):
