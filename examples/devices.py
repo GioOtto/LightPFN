@@ -1,7 +1,7 @@
-"""Run the same fit on every available device and check that the predictions agree.
+"""Compare LightPFN predictions on CPU and CUDA or ROCm.
 
-"auto" picks a CUDA or ROCm GPU through PyTorch, else a Vulkan GPU (pip install "lightpfn[vulkan]"), else the
-CPU. Times include the one-time setup of each device (kernel compilation for Vulkan).
+The default hybrid checkpoints run through PyTorch. See docs/en/VULKAN.md for compatible dense weights.
+Times include the one-time setup of each device.
 
     python examples/devices.py
 """
@@ -21,15 +21,6 @@ X_train, y_train, X_test = X[:5000], y[:5000], X[5000:]
 devices = ["cpu"]
 if torch.cuda.is_available():
     devices.append("cuda")
-try:
-    import lightpfn.vulkan as vk
-
-    if vk.is_available():
-        devices.append("vulkan")
-        print("Vulkan adapters:", [a["name"] for a in vk.adapters()])
-except ImportError:
-    pass
-
 reference = None
 for device in devices:
     t0 = time.perf_counter()

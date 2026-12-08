@@ -296,6 +296,22 @@ class PriorTests(unittest.TestCase):
         self.assertTrue(any(s['n_rows']<20_000 and s['n_features']>40 for s in widths))
         self.assertTrue(max(s['n_features'] for s in widths if s['n_rows']>50_000)<=16)
 
+    def test_s5_preset_appended(self):
+        # 13 Nov 2026: s5 (up to 100,000 rows) is appended; the earlier presets keep their values and order
+        self.assertEqual(list(gen.PRESETS)[:5], ['s1','s1b','s2','s3','s4'])
+        self.assertEqual(gen.PRESETS['s4'], dict(n_min=4096,n_max=60000,train_min=0.6,train_max=0.9,group_size=2))
+        self.assertEqual(gen.PRESETS['s5'], dict(n_min=4096,n_max=100000,train_min=0.6,train_max=0.9,group_size=2))
+        rows=[]
+        for i in range(400):
+            specs,frac=gen.group_specs(np.random.default_rng([9,i]),gen.PRESETS['s5'],100,[1,i],'graph','cap',.55,1_333_333)
+            self.assertEqual(len(specs),2)
+            self.assertTrue(.6<=frac<=.9)
+            for s in specs:
+                self.assertTrue(4096<=s['n_rows']<=100000)
+                self.assertTrue(s['n_rows']*s['n_features']<=1_333_333)
+            rows.append(specs[0]['n_rows'])
+        self.assertTrue(max(rows)>60000)
+
     def test_min_features(self):
         # None draws exactly as before; a floor raises the cap draw, stays within the row/cell caps
         for preset in gen.PRESETS.values():

@@ -1,6 +1,7 @@
 """Opt-in optimizer experiments and sampled, detached training diagnostics."""
 
 import math
+from collections import defaultdict
 
 import torch
 
@@ -8,12 +9,85 @@ from lightpfn.model.layers import SoftmaxScaling
 from lightpfn.model_v2.scaling import BoundedHeadScaling, LogScaling
 
 
+class BatchedMuon(torch.optim.Muon):
+    """Drop-in subclass of torch.optim.Muon that batches Newton-Schulz across equal-shape 2D tensors.
+
+    Preserves exact mathematical equivalence (momentum lerp, Nesterov, quintic NS coefficients/steps,
+    adjust_lr_fn, decoupled weight decay) and the exact state_dict layout of torch.optim.Muon.
+    """
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        for group in self.param_groups:
+            lr = float(group["lr"])
+            wd = float(group["weight_decay"])
+            mom = float(group["momentum"])
+            nesterov = bool(group["nesterov"])
+            a, b, c = group["ns_coefficients"]
+            eps = float(group["eps"])
+            ns_steps = int(group["ns_steps"])
+            adj_fn = group["adjust_lr_fn"]
+
+            params, grads, bufs = [], [], []
+            self._init_group(group, params, grads, bufs)
+            if not params:
+                continue
+
+            torch._foreach_lerp_(bufs, grads, 1.0 - mom)
+            updates = torch._foreach_lerp(grads, bufs, mom) if nesterov else bufs
+
+            cache = self.__dict__.setdefault("_bucket_cache", {})
+            ckey = (tuple(id(p) for p in params), adj_fn)
+            cached = cache.get(ckey)
+            if cached is None:
+                sb = defaultdict(list)
+                lrb = defaultdict(list)
+                for idx, p in enumerate(params):
+                    r, col = p.shape
+                    sb[(col, r) if r > col else (r, col)].append((idx, r > col))
+                    if adj_fn is None or adj_fn == "original":
+                        scale = math.sqrt(max(1.0, r / col))
+                    elif adj_fn == "match_rms_adamw":
+                        scale = 0.2 * math.sqrt(max(r, col))
+                    else:
+                        scale = 1.0
+                    lrb[scale].append(idx)
+                cached = (list(sb.values()), [(s, idxs, [params[i] for i in idxs]) for s, idxs in lrb.items()])
+                cache[ckey] = cached
+            shape_buckets, lr_buckets = cached
+
+            ortho = [None] * len(params)
+            for items in shape_buckets:
+                mats = [updates[idx].bfloat16().T if trans else updates[idx].bfloat16() for idx, trans in items]
+                X = torch.stack(mats, dim=0)
+                norms = X.flatten(1).norm(dim=1).clamp_(min=eps).view(-1, 1, 1)
+                X.div_(norms)
+                for _ in range(ns_steps):
+                    G = torch.bmm(X, X.transpose(1, 2))
+                    U = torch.baddbmm(G, G, G, beta=b, alpha=c)
+                    X = torch.baddbmm(X, U, X, beta=a)
+                for (idx, trans), out in zip(items, X.unbind(0)):
+                    ortho[idx] = out.T if trans else out
+
+            if wd != 0.0:
+                torch._foreach_mul_(params, 1.0 - lr * wd)
+
+            for scale, idxs, ps in lr_buckets:
+                torch._foreach_add_(ps, [ortho[i] for i in idxs], alpha=-(lr * scale))
+        return loss
+
+
 def make_optimizers(model, muon, adamw, lr, weight_decay, decoder_scaling_lr_factor=1.0):
     if not math.isfinite(decoder_scaling_lr_factor) or not 0 < decoder_scaling_lr_factor <= 1:
         raise ValueError("decoder scaling LR factor must be in (0, 1]")
     opts = []
     if muon:
-        opts.append(torch.optim.Muon(muon, lr=lr, weight_decay=weight_decay, adjust_lr_fn="match_rms_adamw"))
+        muon_cls = BatchedMuon if muon[0].is_cuda else torch.optim.Muon
+        opts.append(muon_cls(muon, lr=lr, weight_decay=weight_decay, adjust_lr_fn="match_rms_adamw"))
     if adamw:
         groups = adamw
         if decoder_scaling_lr_factor != 1:
@@ -25,7 +99,9 @@ def make_optimizers(model, muon, adamw, lr, weight_decay, decoder_scaling_lr_fac
             groups = [dict(params=[p for p in adamw if id(p) not in scaling]),
                       dict(params=special, lr=lr * decoder_scaling_lr_factor,
                            lr_scale=decoder_scaling_lr_factor, weight_decay=0.0)]
-        opts.append(torch.optim.AdamW(groups, lr=lr, weight_decay=weight_decay, betas=(0.9, 0.98)))
+        use_fused = bool(adamw[0].is_cuda and not torch.version.hip)
+        opts.append(torch.optim.AdamW(groups, lr=lr, weight_decay=weight_decay, betas=(0.9, 0.98),
+                                      fused=use_fused))
     return opts
 
 

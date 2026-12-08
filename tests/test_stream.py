@@ -586,3 +586,142 @@ def test_regression_v4_default_and_disk_estimate_cli(tmp_path, monkeypatch):
     assert calls[0][0][-1] == .3 and calls[0][1] == {"until": 2}
     with pytest.raises(SystemExit):
         st.main(["gen", str(tmp_path), "--gb-per-ktask", "nan"])
+
+
+def test_mixed_preset_stream_sizes_by_group_size_and_passes_per_prior_flags(tmp_path):
+    priors = [
+        st.parse_prior("s1b=graph:4:0.55:0.13:9100000"),
+        st.parse_prior("rule=rule:1:0.55:0.02:9200000"),
+        st.parse_prior("s2=graph:4:0.55:0.35:9300000:preset=s2:mc=1200000"),
+        st.parse_prior("s4=graph:4:0.55:0.50:9400000:preset=s4:mc=1200000"),
+    ]
+    # 8 groups/step (tasks_per_step=64 at base preset s1b group_size=8), 1000 steps, margin=0:
+    #   s1b:  0.13 * 8000 groups * 8 = 8320 tasks -> ceil(8320/256)*256 = 8448
+    #   rule: 0.02 * 8000 groups * 8 = 1280 tasks -> 1280
+    #   s2:   0.35 * 8000 groups * 4 = 11200 tasks -> ceil(11200/128)*128 = 11264
+    #   s4:   0.50 * 8000 groups * 2 = 8000 tasks -> ceil(8000/64)*64 = 8000
+    spec = st.make_spec(1000, 2, ["R"], priors, margin=0.0, tasks_per_step=64,
+                        preset="s1b", geometry="cap", fast_prior=True)
+    by_lbl = {p["label"]: p for p in spec["priors"]}
+    assert by_lbl["s1b"]["tasks"] == 8448
+    assert by_lbl["rule"]["tasks"] == 1280
+    assert by_lbl["s2"]["tasks"] == 11264
+    assert by_lbl["s4"]["tasks"] == 8000
+    cmd_s1b = st.gen_command(spec, by_lbl["s1b"], tmp_path / "s1b", 9100000, 16, 20)
+    cmd_s4 = st.gen_command(spec, by_lbl["s4"], tmp_path / "s4", 9400000, 16, 20)
+    assert arg(cmd_s1b, "--preset") == "s1b" and "--max-cells" not in cmd_s1b
+    assert arg(cmd_s4, "--preset") == "s4" and arg(cmd_s4, "--max-cells") == "1200000"
+    assert "--fast-prior" in cmd_s4 and arg(cmd_s4, "--geometry") == "cap"
+    # Verify carried_over respects per-prior preset and max_cells
+    out4 = tmp_path / "s4"
+    out4.mkdir()
+    for i in range(8000 // 64):
+        (out4 / f"shard_{i:06d}.pt").write_bytes(b"x")
+    meta4 = dict(seed=9400000, prior="graph", prior_version=4, p_binary=0.55, preset="s4",
+                 geometry="cap", max_features=100, max_cells=1200000, typed=False, fast_prior=True)
+    (out4 / "meta.json").write_text(json.dumps(meta4))
+    assert st.carried_over(out4, by_lbl["s4"], 9400000, spec)
+    (out4 / "meta.json").write_text(json.dumps(dict(meta4, max_cells=600000)))
+    assert not st.carried_over(out4, by_lbl["s4"], 9400000, spec)
+
+
+
+def test_train_stream_in_process_advances_chunks_saves_and_cleans(tmp_path, monkeypatch):
+    """lightpfn.train --stream on CPU: one process trains chunk 0, saves ckpt.pt at its end, shuts the
+    DataLoader workers down, deletes c000000, waits for READY of chunk 1 and finishes the stream."""
+    import sys
+    from contextlib import nullcontext
+    from dataclasses import asdict
+    from lightpfn import train
+    from lightpfn.model.lightpfn import Config, LightPFN
+
+    s, spec = init(tmp_path, chunks=2, consumers=("inproc",), chunk_steps=2)
+    for k in range(2):
+        for p in spec["priors"]:
+            (st.chunk_dir(s, k) / p["label"]).mkdir(parents=True)
+    st.atomic_json(st.chunk_dir(s, 0) / "READY", dict(chunk=0))  # chunk 1 becomes ready while training waits
+
+    cfg = Config(col_dim=16, col_blocks=1, row_blocks=1, n_inducing=4, n_cls=2, decoder_heads=2,
+                 icl_blocks=2, n_thinking=2, row_mode="summary")
+    X = torch.arange(36).remainder(3).float().view(2, 6, 3)
+    mb = dict(X=X, y=torch.arange(6).remainder(2).expand(2, -1), d=torch.tensor([2, 3]),
+              n_classes=torch.tensor([2, 2]), n_train=4)
+
+    class CPUModel(LightPFN):
+        def to(self, device, *args, **kw):
+            return super().to("cpu" if device == "cuda" else device, *args, **kw)
+
+    class FakeIter:
+        def __init__(self, pools):
+            self.pools, self.shutdowns = pools, 0
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return mb
+
+        def _shutdown_workers(self):
+            self.shutdowns += 1
+
+    iters = []
+
+    def fake_loader(dataset, **kw):
+        iters.append(FakeIter(dataset))
+        return iters[-1]
+
+    out = tmp_path / "run"
+    waits = []
+
+    def fake_sleep(seconds):
+        # Training is waiting for chunk 1: chunk 0 must already be finished, saved and released.
+        waits.append(seconds)
+        assert torch.load(out / "ckpt.pt", weights_only=True)["step"] == 2
+        assert (out / "ema_step000002.pt").exists()
+        assert len(iters) == 1 and iters[0].shutdowns == 1
+        assert not st.chunk_dir(s, 0).exists()
+        assert st.consumer_state(s, "inproc")["done"] == 1
+        st.atomic_json(st.chunk_dir(s, 1) / "READY", dict(chunk=1))
+
+    zeros, load, loss = torch.zeros, torch.load, train.task_loss
+    monkeypatch.setattr(train, "LightPFN", CPUModel)
+    monkeypatch.setattr(torch, "zeros", lambda *args, **kw: zeros(*args, **dict(kw, device="cpu"))
+                        if kw.get("device") == "cuda" else zeros(*args, **kw))
+    monkeypatch.setattr(torch, "autocast", lambda *args, **kw: nullcontext())
+    monkeypatch.setattr(torch, "load", lambda *args, **kw: load(*args, **dict(kw, map_location="cpu"))
+                        if kw.get("map_location") == "cuda" else load(*args, **kw))
+    monkeypatch.setattr(torch, "set_num_interop_threads", lambda *args: None)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda *args: None)
+    monkeypatch.setattr(train, "task_loss", lambda model, batch, device, *args, **kw: loss(model, batch, "cpu", *args, **kw))
+    monkeypatch.setattr(train, "PoolStream", lambda pools, *args, **kw: pools)
+    monkeypatch.setattr(train, "DataLoader", fake_loader)
+    monkeypatch.setattr(train.time, "sleep", fake_sleep)
+    monkeypatch.setattr(train, "lite_eval", lambda *args: pytest.fail("--no-lite must skip evaluation"))
+    argv = ["train", "--run", "inproc", "--output-dir", str(out), "--stream", str(s), "--stream-poll", "1",
+            "--groups-per-step", "1", "--warmup", "0", "--workers", "0", "--save-every", "100",
+            "--eval-every", "2", "--no-lite", "--config", json.dumps(asdict(cfg))]
+    monkeypatch.setattr(sys, "argv", argv)
+    train.main()
+
+    assert waits == [1]
+    assert [Path(p).parent.name for p, _ in iters[0].pools] == ["c000000"] * 2
+    assert [Path(p).parent.name for p, _ in iters[1].pools] == ["c000001"] * 2
+    assert [w for _, w in iters[1].pools] == [p["weight"] for p in spec["priors"]]
+    assert iters[1].shutdowns == 1
+    assert torch.load(out / "ckpt.pt", weights_only=True)["step"] == 4
+    assert (out / "ema_step000004.pt").exists()
+    state = st.consumer_state(s, "inproc")
+    assert state["done"] == 2 and state["state"] == "done" and state["waited_s"] == 1
+    assert not st.chunk_dir(s, 1).exists()
+
+    monkeypatch.setattr(train, "DataLoader", lambda *a, **kw: pytest.fail("a finished stream must not train"))
+    train.main()  # rerun after the end: nothing to do, state stays done
+    assert st.consumer_state(s, "inproc")["state"] == "done"
+
+    # A crash between the final ckpt.pt and the final EMA file: the rerun republishes that EMA from ckpt.pt.
+    (out / "ema_step000004.pt").unlink()
+    train.main()
+    ema, ck = torch.load(out / "ema_step000004.pt", weights_only=True), torch.load(out / "ckpt.pt", weights_only=True)
+    assert ema["step"] == 4 and ema["ema"].keys() == ck["ema"].keys()
+    assert all(torch.equal(ema["ema"][k], ck["ema"][k]) for k in ck["ema"])
+    assert st.consumer_state(s, "inproc")["state"] == "done"

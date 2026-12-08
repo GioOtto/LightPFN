@@ -24,9 +24,10 @@ backends) and the training code in this repository.
 - **Checkpoints.** The package loads `model.safetensors` with a JSON config, or PyTorch files through
   `torch.load(weights_only=True)`. It never falls back to unrestricted pickle loading and never runs code
   downloaded from a model repository. A way to execute code through a checkpoint is a vulnerability.
-- **Downloads.** Without `checkpoint=` or `model=`, the classifier downloads the weights from Hugging Face
-  at a pinned commit. Custom repositories require an explicit revision. `local_files_only=True` forbids
-  network access.
+- **Downloads.** The classifier and regressor load their respective checkpoints from a pinned Hugging Face
+  commit by default. Local weights can be supplied through `model`, `checkpoint` or `LIGHTPFN_WEIGHTS_DIR`.
+  A custom Hugging Face repository requires an explicit revision. `local_files_only=True` restricts Hugging
+  Face loading to cached files.
 - **GPU drivers.** The Vulkan backend submits compute work through wgpu. Driver crashes or GPU resets caused
   by very large inputs are bugs; report them as ordinary issues unless they cross a security boundary.
 
@@ -61,9 +62,10 @@ PyTorch e Vulkan) e il codice di addestramento di questa repository.
   `torch.load(weights_only=True)`. Non ricade mai sul caricamento pickle senza restrizioni e non esegue mai
   codice scaricato da una repository di modelli. Un modo per eseguire codice tramite un checkpoint è una
   vulnerabilità.
-- **Download.** Senza `checkpoint=` o `model=`, il classificatore scarica i pesi da Hugging Face a un commit
-  fissato. Le repository personalizzate richiedono una revisione esplicita. `local_files_only=True` vieta
-  l'accesso alla rete.
+- **Download.** Per impostazione predefinita, classificatore e regressore caricano i rispettivi checkpoint da
+  un commit Hugging Face fissato. I pesi locali si possono fornire tramite `model`, `checkpoint` o
+  `LIGHTPFN_WEIGHTS_DIR`. Un repository Hugging Face personalizzato richiede una revisione esplicita.
+  `local_files_only=True` limita il caricamento da Hugging Face ai file già in cache.
 - **Driver GPU.** Il backend Vulkan invia il lavoro di calcolo tramite wgpu. Crash del driver o reset della GPU
   causati da input molto grandi sono bug; segnalali come issue normali, a meno che non superino un confine di
   sicurezza.

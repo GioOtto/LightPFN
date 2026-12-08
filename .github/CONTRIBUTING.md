@@ -7,8 +7,9 @@ reasoning and the checks you ran. Small, reviewable changes are merged faster th
 
 ### Project rules
 
-- **The model stays small.** Architecture changes keep the parameter count near 4.6M; LightPFN is meant to run
-  on a commodity CPU.
+- **Keep the model size fixed.** Architecture changes must keep the parameter count in their model line.
+  LightPFN 1.x is the approximately 5M-parameter CPU line. LightPFN 2.0 is the approximately 27.5M-parameter
+  GPU line.
 - **No other foundation models in training.** No distillation, and no weights or predictions of other tabular
   foundation models in pretraining data or losses. Their papers are a fine source of ideas; their models may
   appear only as evaluation baselines.
@@ -35,8 +36,10 @@ pip install -e ".[dev,vulkan,train,eval]"  # everything, including priors and th
 ### Checks before proposing
 
 ```bash
-python -m pytest -q tests/test_release.py tests/test_sklearn_api.py tests/test_sklearn_context.py \
-    tests/test_inference_paths.py tests/test_model.py tests/test_model_variants.py
+python -m pytest -q tests/test_release.py tests/test_release_v2.py tests/test_regressor_api.py \
+    tests/test_sklearn_api.py tests/test_sklearn_context.py tests/test_inference_paths.py \
+    tests/test_model.py tests/test_model_variants.py tests/test_model_checkpoint.py \
+    tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py
 LIGHTPFN_VULKAN_ADAPTER=llvmpipe python -m pytest -q tests/test_vulkan.py   # needs the vulkan extra and Mesa's llvmpipe
 python -m pytest -q tests/                                                 # full suite, needs the train extra
 ```
@@ -54,8 +57,9 @@ la motivazione e le verifiche eseguite. Le modifiche piccole e facili da riveder
 
 ### Regole del progetto
 
-- **Il modello resta piccolo.** Le modifiche all'architettura mantengono il numero di parametri vicino a 4,6M;
-  LightPFN deve girare su una CPU comune.
+- **Mantieni fissa la dimensione del modello.** Le modifiche all'architettura devono mantenere il numero di
+  parametri della rispettiva linea. LightPFN 1.x è la linea per CPU da circa 5 milioni di parametri. LightPFN 2.0
+  è la linea per GPU da circa 27,5 milioni di parametri.
 - **Niente altri modelli fondazionali nell'addestramento.** Niente distillazione, niente pesi o predizioni di
   altri modelli fondazionali tabellari nei dati di preaddestramento o nelle loss. I loro paper sono una buona
   fonte di idee; i loro modelli possono comparire solo come baseline di valutazione.
@@ -82,8 +86,10 @@ pip install -e ".[dev,vulkan,train,eval]"  # tutto, compresi prior e harness di 
 ### Verifiche prima di proporre
 
 ```bash
-python -m pytest -q tests/test_release.py tests/test_sklearn_api.py tests/test_sklearn_context.py \
-    tests/test_inference_paths.py tests/test_model.py tests/test_model_variants.py
+python -m pytest -q tests/test_release.py tests/test_release_v2.py tests/test_regressor_api.py \
+    tests/test_sklearn_api.py tests/test_sklearn_context.py tests/test_inference_paths.py \
+    tests/test_model.py tests/test_model_variants.py tests/test_model_checkpoint.py \
+    tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py
 LIGHTPFN_VULKAN_ADAPTER=llvmpipe python -m pytest -q tests/test_vulkan.py   # serve l'extra vulkan e llvmpipe di Mesa
 python -m pytest -q tests/                                                 # suite completa, serve l'extra train
 ```

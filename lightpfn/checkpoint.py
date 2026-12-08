@@ -32,6 +32,8 @@ def _config(values):
     values = dict(values)
     if "group_offsets" in values:
         values["group_offsets"] = tuple(values["group_offsets"])
+    if "icl_hybrid_layers" in values:
+        values["icl_hybrid_layers"] = tuple(values["icl_hybrid_layers"])
     return Config(**values)
 
 
@@ -85,8 +87,8 @@ def validate_pretrained_pin():
     """Require the immutable release pin before publication."""
     revision = pretrained_spec()["revision"]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("LightPFN 1.5 HF revision is a placeholder. Upload the weights and run "
-                         "scripts.publish_hf --record-pin COMMIT before publication, or use a local checkpoint.")
+        raise ValueError("The package contains a placeholder Hugging Face revision. "
+                         "Pass an explicit revision or a local checkpoint.")
     return revision
 
 

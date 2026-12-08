@@ -67,7 +67,13 @@ def preprocess_graph(X, data):
     if np.isfinite(a).all():
         a = (a - a.mean(0)) / np.maximum(a.std(0, ddof=1 if len(a) > 1 else 0), 1e-6)
     # Allow for tied quantiles and rare levels lost at row selection.
-    eligible = [j for j in numerical if len(np.unique(a[:, j])) >= CONFIG["highcat_min"]]
+    # Fast early check on the first 64 rows avoids sorting huge columns (e.g. s4 60k rows) when already >= 16 levels.
+    hi_min = CONFIG["highcat_min"]
+    n_rows = len(a)
+    eligible = [
+        j for j in numerical
+        if (n_rows >= 64 and len(np.unique(a[:64, j])) >= hi_min) or len(np.unique(a[:, j])) >= hi_min
+    ]
     target = ncat * CONFIG["highcat_per_existing_cat"]
     nnew = min(len(eligible), int(target) + int(rng.random() < target % 1))
     if nnew and np.isfinite(a).all():
@@ -84,17 +90,15 @@ def filter_metrics(X, y, cfg):
     No additional fit. Multiclass AUC averages per-class OOB score rankings; unlike
     probability logloss it does not require the regressor's scores to sum to one.
     """
-    from sklearn.ensemble import ExtraTreesRegressor
-    from sklearn.metrics import roc_auc_score
+    from lightpfn.prior.fastmath import fast_binary_auc, fast_extratrees_oob
 
     C = int(np.max(y)) + 1
     Y = np.eye(C, dtype=np.float32)[y]
     if C == 2:
         Y = Y[:, :1]
-    et = ExtraTreesRegressor(n_estimators=25, bootstrap=True, oob_score=True,
-                            n_jobs=1, random_state=1, max_depth=6)
-    et.fit(np.asarray(X, dtype=np.float32), Y[:, 0] if C == 2 else Y)
-    pred = et.oob_prediction_.reshape(len(y), -1)
+    pred = fast_extratrees_oob(
+        X, Y[:, 0] if C == 2 else Y, n_estimators=25, max_depth=6, min_samples_leaf=1, random_state=1,
+    )
     mask = ~np.isnan(pred).any(1)
     Yv, Pv = Y[mask], pred[mask]
     if not len(Yv):
@@ -105,8 +109,7 @@ def filter_metrics(X, y, cfg):
     imp = bmse - emse
     idx = np.random.default_rng(0).integers(0, len(imp), (200, len(imp)))
     pvalue = float(np.mean(imp[idx].mean(1) <= 0))
-    aucs = [roc_auc_score(Yv[:, j], Pv[:, j]) for j in range(Y.shape[1])
-            if len(np.unique(Yv[:, j])) == 2]
+    aucs = [a for j in range(Y.shape[1]) if (a := fast_binary_auc(Yv[:, j], Pv[:, j])) is not None]
     reject = (cfg.filter_unpredictable_datasets and pvalue >= 0.05) or (
         cfg.remove_trivial_datasets and np.sqrt(emse.mean()) <= cfg.trivial_dataset_threshold * np.sqrt(bmse.mean()))
     return dict(reject=bool(reject), oob_auc=float(np.mean(aucs)) if aucs else 0.5, pvalue=pvalue)
@@ -139,13 +142,22 @@ def generate_modern_task(spec):
     spec = dict(spec, balanced_target=bool(balanced))
     for draft in range(1, g.MAX_TASK_DRAFTS + 1):
         X, y, info = g._graph_dataset(spec, n_gen)
-        clean = g._clean_candidate(X, y, spec)
-        if clean is None:
+        Xa = np.asarray(X)
+        ya = np.asarray(y)
+        if (Xa.ndim != 2 or len(Xa) == 0 or Xa.shape[1] != d or ya.shape != (len(Xa),)
+                or not np.isfinite(Xa).all() or not np.isfinite(ya).all()
+                or not np.equal(ya, np.floor(ya)).all() or not np.array_equal(np.unique(ya), np.arange(C))
+                or np.any(Xa < -g.MAX_ABS_X) or np.any(Xa > g.MAX_ABS_X)):
             invalid += 1
             continue
-        keep = X.astype(np.float16).min(0) != X.astype(np.float16).max(0)
+        X16 = Xa.astype(np.float16)
+        keep = X16.min(0) != X16.max(0)
+        X = X16[:, keep]
+        if X.shape[1] == 0:
+            invalid += 1
+            continue
         cat = info["cat_mask"][keep]
-        X, y = clean
+        y = ya.astype(np.int64)
         counts = np.bincount(y, minlength=C)
         if np.any(counts < 2):
             invalid += 1

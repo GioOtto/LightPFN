@@ -1,7 +1,7 @@
 """A pandas DataFrame with string, categorical, boolean and missing values, passed as it is.
 
-String, category, object and bool columns become ordinal codes of the categories seen in fit; missing values
-and categories not seen in fit become NaN, which the model reads as missing.
+Fit records declared levels for pandas categoricals and observed levels for string, object and boolean columns.
+Missing values and values outside the fitted vocabulary map to NaN. This example requires pandas.
 
     python examples/pandas_categorical.py
 """

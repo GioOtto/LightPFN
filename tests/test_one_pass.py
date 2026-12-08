@@ -74,7 +74,9 @@ def test_one_pass_guards():
         model(False, regression=True).encode_predict_logits(Xc, y.float(), Xq)
 
 
-def test_one_pass_only_on_cuda_uncached():
+def test_one_pass_only_on_cuda_uncached(monkeypatch):
+    # only the size arithmetic runs: no CUDA device is queried for spare memory
+    monkeypatch.setattr('lightpfn.sklearn._dynamic_gpu_group', lambda *a, **k: 1)
     x, y = task(True)
     clf = LightPFNClassifier(model=model(True), device='cpu', cache_context=False).fit(x, y)
     assert not clf._one_pass(len(x))  # the CPU keeps its cache-sized pieces
@@ -89,7 +91,8 @@ def test_one_pass_only_on_cuda_uncached():
 @pytest.mark.parametrize('n_estimators', [1, 4])
 def test_cuda_one_pass_matches_cached_classifier(monkeypatch, precision, categorical, n_estimators):
     x, y = task(categorical)
-    kw = dict(model=model(categorical), device='cuda', precision=precision, n_estimators=n_estimators)
+    kw = dict(model=model(categorical), device='cuda', precision=precision, n_estimators=n_estimators,
+              multiclass='native')
     cached = LightPFNClassifier(**kw).fit(x, y).predict_proba(x)
     one = LightPFNClassifier(cache_context=False, **kw).fit(x, y)
     assert one._one_pass(len(x))
@@ -106,8 +109,10 @@ def test_cuda_one_pass_matches_cached_classifier(monkeypatch, precision, categor
 @cuda
 def test_cuda_one_pass_fp32_retry(monkeypatch):
     x, y = task(True)
-    clf = LightPFNClassifier(model=model(True), device='cuda', precision='fp16', cache_context=False).fit(x, y)
-    reference = LightPFNClassifier(model=model(True), device='cuda', precision='fp32').fit(x, y).predict_proba(x)
+    clf = LightPFNClassifier(model=model(True), device='cuda', precision='fp16', cache_context=False,
+                             multiclass='native').fit(x, y)
+    reference = LightPFNClassifier(model=model(True), device='cuda', precision='fp32',
+                                   multiclass='native').fit(x, y).predict_proba(x)
     half = clf._inference_net()
     original = type(half).encode_predict_logits
 

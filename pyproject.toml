@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "LightPFN"
-version = "1.5.1"
+version = "2.0.0"
 description = "Compact tabular classification and quantile regression pretrained only on synthetic data, with a scikit-learn API"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,7 +34,7 @@ classifiers = [
 
 [project.optional-dependencies]
 vulkan = ["wgpu>=0.32,<0.33"]
-# synthetic priors and pretraining (lightpfn.prior, lightpfn.train); the graph prior uses TabICL's (BSD-3-Clause)
+# Extras for the trainer and synthetic priors in a GitHub checkout. The graph prior uses TabICL (BSD-3-Clause).
 train = ["tabicl==2.2.0", "pandas>=2.0", "scipy>=1.11", "threadpoolctl>=3.1"]
 # evaluation harness and tree baselines (lightpfn.eval)
 eval = ["pandas>=2.0", "threadpoolctl>=3.1", "joblib>=1.3", "openml>=0.15", "catboost>=1.2", "lightgbm>=4.0", "xgboost>=2.0"]
@@ -43,7 +43,8 @@ dev = ["pytest>=8", "pandas>=2.0", "build>=1.2"]
 [project.urls]
 Homepage = "https://github.com/GioOtto/LightPFN"
 Documentation = "https://github.com/GioOtto/LightPFN/blob/main/docs/en/GUIDE.md"
-Paper = "https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN15_report.pdf"
+Paper = "https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf"
+"Report of 1.5" = "https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN15_report.pdf"
 "Report of 1.1" = "https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN_report.pdf"
 Weights = "https://huggingface.co/ueuegio/LightPFN"
 Issues = "https://github.com/GioOtto/LightPFN/issues"

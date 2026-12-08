@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposal / Proposta
-      description: The change you have in mind. Model changes should keep the parameter count near 4.6M. / La modifica che hai in mente. Le modifiche al modello devono tenere i parametri vicino a 4,6M.
+      description: Describe the proposed change. Architecture changes must preserve the parameter count of the affected model line. / Descrivi la modifica proposta. Le modifiche all'architettura devono mantenere il numero di parametri della linea interessata.
   - type: textarea
     id: evidence
     attributes:

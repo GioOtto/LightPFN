@@ -2,6 +2,26 @@
 
 All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
 
+## 2.0.0 (2026-12-08)
+
+- New default weights for GPU inference, with a 27.5M-parameter classifier and a 27.7M-parameter
+  quantile regressor. Both use hub-and-spoke in-context learning. Predictions change from 1.5.1.
+- Both estimators default to `n_estimators=8`, `max_context="auto"` and `max_features=500`.
+  The classifier defaults to `multiclass="decomp"`, combining native and binary predictions,
+  and uses class hierarchies beyond its native class range. Regression combines quantiles from
+  target views, with `log_skew=1.0`.
+- Constructor arguments now start with `device`, and `model` and `checkpoint` are keyword-only.
+  The release removes `aggregation`, `feature_views`, `icl_anchors`, and the experimental
+  regression options `boost`, `boost_eta`, `boost_folds` and `boost_dist` from intermediate
+  builds. `LIGHTPFN_ICL_ANCHORS` remains available.
+- Adaptive GPU row budgets, shared table and statistics buffers, streaming attention and smaller
+  query blocks on memory pressure reduce inference memory use. Optional Triton kernels accelerate
+  supported NVIDIA CUDA paths, with PyTorch fallbacks.
+- The new checkpoints run through PyTorch on CUDA, ROCm and CPU. Vulkan continues to support
+  compatible dense checkpoints, including those from 1.5.1.
+- Code and weights are available under Apache 2.0.
+  [Release paper](paper/LightPFN2_paper.pdf)
+
 ## 1.5.1 (2026-11-11)
 
 Inference fixes and faster GPU inference, with the same weights, architecture and Hugging Face revision as 1.5.0.

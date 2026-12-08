@@ -54,6 +54,8 @@ def reg_factors(spec):
 def location_oob_r2(X, location):
     """Out-of-bag R2 of the calibration location from the calibration features (deterministic)."""
     from sklearn.ensemble import ExtraTreesRegressor
+    from sklearn.metrics import r2_score
+    from lightpfn.prior.fastmath import _orig_et_fit, fast_extratrees_oob
 
     f = SIGNAL_FILTER
     location = np.asarray(location, np.float64)
@@ -62,11 +64,17 @@ def location_oob_r2(X, location):
         return -np.inf
     # sklearn's absolute impurity tolerance otherwise turns a resolved tiny signal into a constant tree.
     target = (location - units["center"]) / units["scale"]
-    et = ExtraTreesRegressor(n_estimators=f["n_estimators"], min_samples_leaf=f["min_samples_leaf"],
-                             bootstrap=f["bootstrap"], oob_score=f["oob_score"], random_state=f["random_state"],
-                             n_jobs=1)
-    et.fit(np.asarray(X, np.float32), target)
-    return float(et.oob_score_)
+    if ExtraTreesRegressor.fit is not _orig_et_fit():
+        et = ExtraTreesRegressor(n_estimators=f["n_estimators"], min_samples_leaf=f["min_samples_leaf"],
+                                 bootstrap=f["bootstrap"], oob_score=f["oob_score"], random_state=f["random_state"],
+                                 n_jobs=1)
+        et.fit(np.asarray(X, np.float32), target)
+        return float(et.oob_score_)
+    pred = fast_extratrees_oob(
+        X, target, n_estimators=f["n_estimators"], max_depth=None,
+        min_samples_leaf=f["min_samples_leaf"], random_state=f["random_state"],
+    )
+    return float(r2_score(target, pred[:, 0]))
 
 
 def location_units(calibration):
@@ -105,6 +113,17 @@ def generate_regression_task(spec):
     if not isinstance(n, int) or not isinstance(d, int) or n < 2 or not 1 <= d <= g.MAX_LEVELS:
         raise ValueError("invalid regression geometry")
     rng = g._seed_task(spec["seed"])
+    v5 = None
+    base_spec = dict(spec, typed=True)
+    if "v5_factors" in spec:
+        # Prior v5 (lightpfn.prior.v5, docs/prior_v5.md): own seed namespace, drawn before any SCM draft.
+        from . import v5 as v5_module
+        if version != 4 or not r2:
+            raise ValueError("v5 regression needs graph v4 with the r2 factors")
+        v5_rng, v5_plan = v5_module.plan(spec)
+        v5 = (v5_module, v5_rng, v5_plan)
+        if v5_plan["derived"]:
+            base_spec["n_features"] = d - v5_plan["derived"]
     rejections = dict(scm_runtime=0, nonfinite_base=0, feature_range=0, constant_features=0,
                       observation_precision=0, scm_nonfinite=0)
     if r2:
@@ -114,7 +133,7 @@ def generate_regression_task(spec):
     # or retried, so heavy tails are not implicitly truncated.
     for draft in range(g.MAX_TASK_DRAFTS):
         try:
-            X, loc, codes, operator_counts = g._graph_dataset(dict(spec, typed=True), n + CALIBRATION_ROWS)
+            X, loc, codes, operator_counts = g._graph_dataset(base_spec, n + CALIBRATION_ROWS)
         except RuntimeError:
             rejections["scm_runtime"] += 1
             continue
@@ -127,7 +146,18 @@ def generate_regression_task(spec):
         if np.abs(X).max() > g.MAX_ABS_X:
             rejections["feature_range"] += 1
             continue
-        calibration_codes, calibration_X = codes[n:], X[n:]
+        v5_meta, filter_X = None, X
+        if v5 is not None:
+            # Task and calibration rows together, so the signal filter and the location units see the final table.
+            # The range is checked on both sides: a recoding must not hide an out-of-range base draft.
+            X, codes, loc, v5_meta, filter_X = v5[0].apply_regression(v5[1], v5[2], X, codes, loc, n)
+            if not np.isfinite(loc).all() or not np.isfinite(X).all():
+                rejections["nonfinite_base"] += 1
+                continue
+            if np.abs(X).max() > g.MAX_ABS_X:
+                rejections["feature_range"] += 1
+                continue
+        calibration_codes, calibration_X = codes[n:], filter_X[n:]
         X, codes, location = X[:n], codes[:n], loc[:n]
         keep = X.min(0) != X.max(0)
         if not keep.any():
@@ -166,8 +196,10 @@ def generate_regression_task(spec):
             rejections["observation_precision"] += 1
             continue
         from .reg_scm import POLICY
+        relabeled = v5_meta is not None and bool(v5_meta["flags"] & v5[0].FLAGS["relabel"])
         meta = dict(family=f"graph_v{version}", task_id=list(spec["seed"]), observation=obs,
-                    latent_semantics="SCM location, privileged; not E[y|observed X]",
+                    latent_semantics=("v5 relabel score: exact function of the stored features" if relabeled
+                                      else "SCM location, privileged; not E[y|observed X]"),
                     node_gaussian_noise=False, calibration_rows=CALIBRATION_ROWS,
                     scm_fit="independent-draw-ensure_iid-persistent-root-sources-v1", observation_covariates=projections,
                     structural_drafts=draft + 1, structural_rejections=rejections,
@@ -177,6 +209,8 @@ def generate_regression_task(spec):
                     location_units=units, export_version=3 if r2 else 2, observation_retries=0)
         if r2:
             meta.update(reg_factors=list(factors), signal=signal)
+        if v5_meta is not None:
+            meta["v5"] = v5[0].remap_regression_meta(v5_meta, keep)
         task = dict(X=X, y_reg=y, cat_codes=codes, cat_mask=cat, n_features=d,
                     regression_meta=meta)
         if spec.get("audit"):
@@ -296,6 +330,24 @@ def validate_regression_group(g, *, preset=None, max_features=None, group_size=N
                         raise ValueError("v4 category codes disagree with distinct value ranks")
         elif "reg_factors" in meta or "signal" in meta:
             raise ValueError("r2 regression fields require export version 3")
+        if "v5" in meta:
+            from .v5 import check_regression_meta
+            if not r2 or meta.get("family") != "graph_v4":
+                raise ValueError("v5 regression metadata needs graph v4 with r2")
+            check_regression_meta(meta["v5"])
+            from .v5 import FLAGS as V5_FLAGS
+            v = meta["v5"]
+            relabeled = bool(v["flags"] & V5_FLAGS["relabel"])
+            columns = [j for key in ("highcard_columns", "coarsen_columns", "copula_columns", "derived_columns")
+                       for j in v.get(key, [])] + v.get("relabel", {}).get("inputs", [])
+            if (any(type(j) is not int or not 0 <= j < di for j in columns)
+                    or any(not bool(mask[i, j]) for j in v.get("highcard_columns", []))
+                    or any(bool(v["flags"] & V5_FLAGS[flag]) != bool(v.get(f"{flag}_columns"))
+                           for flag in ("highcard", "coarsen", "copula", "derived"))
+                    or ("relabel" in v["drawn"]) != ("relabel" in v)
+                    or ("relabel" in v and v["relabel"].get("applied") != relabeled)
+                    or relabeled != meta.get("latent_semantics", "").startswith("v5 relabel")):
+                raise ValueError("v5 regression metadata disagrees with the stored task")
         from .reg_scm import POLICY
         from .observation import STORAGE_POLICY, precision_plan, validate_grid
         if (meta.get("export_version") not in (2, 3) or meta.get("scm_operator_policy") != POLICY

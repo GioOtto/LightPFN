@@ -71,16 +71,18 @@ def test_subsampled_skew_and_names():
     y[-1] = 1000
     frame = pd.DataFrame(x, columns=list('abcd'))
     r = LightPFNRegressor(model=network(), device='cpu', max_context=10, random_state=0).fit(frame, y)
-    keep = np.sort(np.random.default_rng(0).choice(30, 10, replace=False))
-    assert r.regressor_.skew_ == pytest.approx(pd.Series(y[keep]).skew())
+    assert r.regressor_.skew_ == pytest.approx(pd.Series(y).skew())
+    assert len(r.regressor_._row_sets) == 8 and all(len(s) == 10 for s in r.regressor_._row_sets)
     assert list(r.feature_names_in_) == list('abcd')
     with pytest.raises(ValueError, match='feature names'):
         r.predict(frame[list('bacd')])
 
 
-@pytest.mark.parametrize('target', [np.ones((30, 1)), np.ones((30, 2)), np.ones(29), np.full(30, np.inf)])
-def test_target_shape(target):
-    with pytest.raises(ValueError, match='targets'):
+# a (30, 1) target is flattened with a warning, as in scikit-learn (test_datetime_oom.py)
+@pytest.mark.parametrize('target,match', [(np.ones((30, 2)), '1d array'), (np.ones(29), 'inconsistent numbers'),
+                                          (np.full(30, np.inf), 'targets')])
+def test_target_shape(target, match):
+    with pytest.raises(ValueError, match=match):
         LightPFNRegressor(model=network(), device='cpu').fit(task()[0], target)
 
 

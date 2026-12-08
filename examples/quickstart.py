@@ -13,7 +13,7 @@ from lightpfn import LightPFNClassifier
 X, y = load_breast_cancer(return_X_y=True)
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, stratify=y, random_state=0)
 
-# The first fit downloads the weights (18 MB) from Hugging Face and caches them.
+# The first fit downloads and caches the classifier checkpoint (about 110 MB) if needed.
 clf = LightPFNClassifier(n_estimators=4, random_state=0).fit(X_train, y_train)
 rf = RandomForestClassifier(random_state=0).fit(X_train, y_train)
 

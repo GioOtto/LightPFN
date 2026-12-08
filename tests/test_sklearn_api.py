@@ -70,8 +70,11 @@ def test_input_errors_and_nan_support(task):
         clf.predict(X[:, :2])
     with pytest.raises(ValueError, match="infinity"):
         clf.predict([[0, np.inf, 1]])
-    with pytest.raises(ValueError, match="10 classes"):
-        clf.fit(X, np.arange(len(y)))
+    # above 10 classes the classifier builds balanced class hierarchies instead of failing
+    many = clone(clf).fit(X, np.arange(len(y)) % 12)
+    P = many.predict_proba(X)
+    assert P.shape == (len(y), 12) and np.isfinite(P).all()
+    np.testing.assert_allclose(P.sum(1), 1, atol=1e-6)
     with pytest.raises(ValueError, match="max_context"):
         clf.set_params(max_context=1).fit(X, y)
     with pytest.raises(NotFittedError):

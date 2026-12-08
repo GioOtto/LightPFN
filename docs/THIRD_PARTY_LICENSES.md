@@ -1,12 +1,13 @@
 # Third-party licenses · Licenze di terze parti
 
-LightPFN's code and weights are under the Apache License 2.0 (see `LICENSE` and `NOTICE`). The repository and
-the published wheel contain no third-party source code or weights: the projects below are installed by pip as
-dependencies and keep their own licenses.
+LightPFN code and weights use Apache 2.0 (see `LICENSE` and `NOTICE`). The source repository includes a port of
+the TabICL graph prior under the [BSD 3-Clause License](licenses/TabICL-BSD-3-Clause.txt). The PyPI wheel and
+source distribution omit the prior. Installed dependencies retain their own licenses.
 
-Il codice e i pesi di LightPFN sono sotto Apache License 2.0 (vedi `LICENSE` e `NOTICE`). La repository e il
-wheel pubblicato non contengono codice o pesi di terze parti: i progetti qui sotto vengono installati da pip
-come dipendenze e mantengono le proprie licenze.
+Il codice e i pesi di LightPFN sono distribuiti con licenza Apache 2.0 (vedi `LICENSE` e `NOTICE`). Il repository
+sorgente include un porting del prior a grafi di TabICL con [licenza BSD a 3 clausole](licenses/TabICL-BSD-3-Clause.txt).
+Il wheel e la distribuzione sorgente su PyPI escludono il prior. Le dipendenze installate mantengono le proprie
+licenze.
 
 | Package | Used for / Uso | License / Licenza |
 |---|---|---|

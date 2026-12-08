@@ -46,6 +46,11 @@ OWNED_TRAIN_FLAGS = {"--run", "--pools", "--steps", "--stop-at", "--sampling"}
 CHUNK_RE = re.compile(r"c(\d{6})")
 
 
+def shard_tasks_for(preset="s1b"):
+    from lightpfn.prior.generate import PRESETS
+    return 32 * PRESETS[preset]["group_size"]
+
+
 def log(msg):
     print(f"{time.strftime('%F %T')} {msg}", flush=True)
 
@@ -68,23 +73,75 @@ def stream_lock(stream):
 
 
 def parse_prior(text):
-    """label=prior:version:p_binary:weight:seed_base[:typed] (typed: graph pools with level IDs, generate --typed)"""
-    m = re.fullmatch(r"([A-Za-z0-9_]+)=(graph|rule|tree):(\d+):([0-9.]+):([0-9.]+):(\d+)(:typed)?", text)
-    if m is None or (m[7] and m[2] != "graph"):
-        raise ValueError(f"prior must be label=prior:version:p_binary:weight:seed_base[:typed], got {text!r}")
-    label, prior, version, p_binary, weight, seed_base, typed = m.groups()
-    # The key only when typed: the specs of the untyped streams stay as they were.
-    return dict(label=label, prior=prior, version=int(version), p_binary=float(p_binary),
-                weight=float(weight), seed_base=int(seed_base), **({"typed": True} if typed else {}))
+    """label=prior:version:p_binary:weight:seed_base[:typed][:v5=factor+factor][:preset=s2][:mc=1200000]"""
+    m = re.match(r"([A-Za-z0-9_]+)=(graph|rule|tree):(\d+):([0-9.]+):([0-9.]+):(\d+)(.*)", text)
+    if m is None:
+        raise ValueError(f"prior must be label=prior:version:p_binary:weight:seed_base[:...], got {text!r}")
+    label, prior, version, p_binary, weight, seed_base, rest = m.groups()
+    out = dict(label=label, prior=prior, version=int(version), p_binary=float(p_binary),
+               weight=float(weight), seed_base=int(seed_base))
+    if rest:
+        if not rest.startswith(":"):
+            raise ValueError(f"invalid prior modifier in {text!r}")
+        seen = set()
+        for mod in rest[1:].split(":"):
+            if mod == "typed":
+                if "typed" in seen or prior != "graph":
+                    raise ValueError(f"invalid :typed modifier in {text!r}")
+                seen.add("typed")
+                out["typed"] = True
+            elif mod.startswith("v5="):
+                if "v5" in seen:
+                    raise ValueError(f"duplicate :v5 modifier in {text!r}")
+                seen.add("v5")
+                v5 = mod[3:]
+                from lightpfn.prior.v5 import FACTORS
+                factors = sorted(FACTORS) if v5 == "all" else v5.split("+")
+                if (prior != "graph" or int(version) != 4 or len(set(factors)) != len(factors)
+                        or not factors or any(f not in FACTORS for f in factors)):
+                    raise ValueError(f"v5 factors need graph v4 (not typed) and known factors, got {text!r}")
+                out["v5_factors"] = sorted(factors)
+            elif mod.startswith("preset="):
+                if "preset" in seen:
+                    raise ValueError(f"duplicate :preset modifier in {text!r}")
+                seen.add("preset")
+                from lightpfn.prior.generate import PRESETS
+                pr = mod[7:]
+                if pr not in PRESETS:
+                    raise ValueError(f"unknown preset {pr!r} in {text!r}")
+                out["preset"] = pr
+            elif mod.startswith("mc="):
+                if "mc" in seen:
+                    raise ValueError(f"duplicate :mc modifier in {text!r}")
+                seen.add("mc")
+                try:
+                    mc = int(mod[3:])
+                except ValueError as exc:
+                    raise ValueError(f"invalid :mc integer in {text!r}") from exc
+                if mc < 1:
+                    raise ValueError(f":mc must be positive in {text!r}")
+                out["max_cells"] = mc
+            else:
+                raise ValueError(f"unknown prior modifier {mod!r} in {text!r}")
+        if out.get("typed") and "v5_factors" in out:
+            raise ValueError(f"v5 factors cannot be combined with :typed in {text!r}")
+    # Keys only when used: the specs of the other streams stay as they were.
+    return out
 
 
 def make_spec(chunk_steps, chunks, consumers, priors, margin=0.05, tasks_per_step=TASKS_PER_STEP, passes=1,
-              task="classification", reg_factors=(), total_steps=None):
+              task="classification", reg_factors=(), total_steps=None, fast_cdist=False, fast_prior=False,
+              preset="s1b", geometry="ratio", max_cells=None):
     """tasks_per_step: tasks of one optimizer step over every rank (32 x ranks with 4 groups of 8).
     passes: how many times training reads each chunk (epoch sampling; new column order and
     missingness each time): the chunk holds 1/passes of the tasks drawn from it.
     Optional task/reg_factors only add keys for regression; classification JSON remains unchanged.
     total_steps may end inside the final chunk; data sizing stays conservative at a whole chunk."""
+    from lightpfn.prior.generate import PRESETS
+    if preset not in PRESETS or geometry not in ("cap", "ratio"):
+        raise ValueError(f"invalid preset={preset!r} or geometry={geometry!r}")
+    if max_cells is not None and max_cells < 1:
+        raise ValueError("max_cells must be positive")
     if (chunk_steps < 1 or chunks < 1 or not consumers or len(set(consumers)) != len(consumers) or not priors
             or tasks_per_step < 1 or passes < 1):
         raise ValueError("invalid chunk steps/chunks/consumers/priors/tasks per step/passes")
@@ -106,23 +163,43 @@ def make_spec(chunk_steps, chunks, consumers, priors, margin=0.05, tasks_per_ste
                or p.get("typed") or p["p_binary"] != (0.4 if p["version"] == 3 else 0.78) for p in priors):
             raise ValueError("regression needs graph v3 (v4 with factors), no :typed, p_binary=0.4 (v3) / 0.78 (v4) "
                              "(generate.py default; unused for regression targets)")
+    for p in priors:
+        if "v5_factors" in p:
+            from lightpfn.prior.v5 import FACTORS
+            f = p["v5_factors"]
+            if (not isinstance(f, list) or not f or f != sorted(set(f)) or any(x not in FACTORS for x in f)
+                    or p["prior"] != "graph" or p["version"] != 4 or p.get("typed")):
+                raise ValueError("v5_factors: a sorted list of known factors on graph v4 (not typed)")
     total = sum(p["weight"] for p in priors)
     if not total > 0 or any(not p["weight"] > 0 or not 0 <= p["p_binary"] <= 1 for p in priors):
         raise ValueError("weights must be positive and p_binary in [0, 1]")
     seeds = [p["seed_base"] + k for p in priors for k in range(chunks)]
     if len(set(seeds)) != len(seeds) or max(seeds) >= 2**32 or RESERVED_SEEDS & set(seeds):
         raise ValueError("chunk seeds overlap each other, existing pools or the D1 dev seed")
+    base_gs = PRESETS[preset]["group_size"]
     out = []
     for p in priors:
+        item_preset = p.get("preset", preset)
+        if item_preset not in PRESETS:
+            raise ValueError(f"invalid prior preset={item_preset!r}")
+        if p.get("max_cells") is not None and p["max_cells"] < 1:
+            raise ValueError("prior max_cells must be positive")
+        st = shard_tasks_for(item_preset)
         w = p["weight"] / total
+        # PoolStream samples groups by weight, so a prior with a different preset group_size draws
+        # proportionally fewer/more tasks per step than the base preset (ratio=1 when presets match).
+        item_tps = tasks_per_step * PRESETS[item_preset]["group_size"] / base_gs
         # Margin over the expected draws: the per-worker slices of an epoch-sampled chunk then
         # rarely run out, which would reread a few shards.
-        tasks = math.ceil(w * chunk_steps * tasks_per_step * (1 + margin) / passes / SHARD_TASKS) * SHARD_TASKS
+        tasks = math.ceil(w * chunk_steps * item_tps * (1 + margin) / passes / st) * st
         out.append(dict(p, weight=w, tasks=tasks))
     return dict(chunk_steps=chunk_steps, chunks=chunks, total_steps=total_steps,
                 tasks_per_step=tasks_per_step, passes=passes, consumers=list(consumers), priors=out,
-                margin=margin, preset="s1b", geometry="ratio", max_features=100,
-                **(dict(task=task, reg_factors=factors) if task == "regression" else {}))
+                margin=margin, preset=preset, geometry=geometry, max_features=100,
+                **(dict(max_cells=max_cells) if max_cells is not None else {}),
+                **(dict(task=task, reg_factors=factors) if task == "regression" else {}),
+                **(dict(fast_cdist=True) if fast_cdist else {}),
+                **(dict(fast_prior=True) if fast_prior else {}))
 
 
 def load_spec(stream):
@@ -163,23 +240,27 @@ def cleanup(stream, spec):
     return floor
 
 
-def pool_complete(out, tasks):
+def pool_complete(out, tasks, preset="s1b"):
     """A generator run that stops on disk space exits 0 with a partial pool: count the shards.
     More shards than needed (a pool carried over from a larger chunk, same seed) is complete too."""
     if not (out / "meta.json").exists():
         return False
-    return len(list(out.glob("shard_*.pt"))) >= math.ceil(tasks / SHARD_TASKS)
+    return len(list(out.glob("shard_*.pt"))) >= math.ceil(tasks / shard_tasks_for(preset))
 
 
 def carried_over(out, item, seed, spec):
     """A complete pool with this chunk's seed and settings is already in place (moved in from another
     stream). It is not passed to generate.py: that refuses an n_tasks below the shards it finds."""
-    if not pool_complete(out, item["tasks"]):
+    item_preset = item.get("preset", spec.get("preset", "s1b"))
+    item_mc = item.get("max_cells", spec.get("max_cells"))
+    if not pool_complete(out, item["tasks"], item_preset):
         return False
     meta = json.loads((out / "meta.json").read_text())
     want = dict(seed=seed, prior=item["prior"], prior_version=item["version"], p_binary=item["p_binary"],
-                preset=spec["preset"], geometry=spec["geometry"], max_features=spec["max_features"],
+                preset=item_preset, geometry=spec["geometry"], max_features=spec["max_features"],
                 typed=item.get("typed", False))
+    if item_mc is not None or meta.get("max_cells") is not None:
+        want["max_cells"] = item_mc
     # Regression generation sets typed=True itself and canonicalizes the factors in meta.json.
     # Old classification meta/spec files have neither task nor reg_factors.
     if spec.get("task") == "regression":
@@ -190,26 +271,49 @@ def carried_over(out, item, seed, spec):
         return False
     if sorted(meta.get("reg_factors", [])) != sorted(spec.get("reg_factors", [])):
         return False
+    # Prior v5 factors are per prior item; a v4 pool and a v5 pool of the same seed must never be swapped,
+    # and a v5 pool from another revision of the generator (source or configuration) is not this chunk.
+    if sorted(meta.get("v5_factors") or []) != sorted(item.get("v5_factors") or []):
+        return False
+    if item.get("v5_factors"):
+        import hashlib
+        from lightpfn.prior.v5 import CONFIG as V5
+        source = hashlib.sha256((Path(__file__).parent / "v5.py").read_bytes()).hexdigest()
+        if meta.get("v5_source_sha256") != source or meta.get("v5_config") != json.loads(json.dumps(V5)):
+            return False
+    if bool(meta.get("fast_cdist", False)) != bool(spec.get("fast_cdist", False)):
+        return False
+    if bool(meta.get("fast_prior", False)) != bool(spec.get("fast_prior", False)):
+        return False
     return all(meta.get(key, False if key == "typed" else None) == value for key, value in want.items())
 
 
 def gen_command(spec, item, out, seed, n_jobs, min_free_gb, lookahead=8):
     # --lookahead only schedules (shards byte-identical): more shards in flight keep many workers busy
+    item_preset = item.get("preset", spec.get("preset", "s1b"))
+    item_mc = item.get("max_cells", spec.get("max_cells"))
+    mc_arg = ["--max-cells", str(item_mc)] if item_mc is not None else []
     if spec.get("task") == "regression":
         # Same semantic arguments, defaults and order as r2_ab.py; no --p-binary or --typed:
         # generate.py chooses its legacy default and sets typed=True for regression.
-        return [sys.executable, "-u", "-m", "lightpfn.prior.generate", "--preset", spec["preset"], "--prior", item["prior"],
+        return [sys.executable, "-u", "-m", "lightpfn.prior.generate", "--preset", item_preset, "--prior", item["prior"],
                 "--prior-version", str(item["version"]), "--task", "regression", "--geometry", spec["geometry"],
-                "--max-features", str(spec["max_features"]), "--seed", str(seed), "--n-tasks", str(item["tasks"]),
+                "--max-features", str(spec["max_features"]), *mc_arg, "--seed", str(seed), "--n-tasks", str(item["tasks"]),
                 "--n-jobs", str(n_jobs), "--min-free-gb", str(min_free_gb), "--lookahead", str(lookahead),
                 "--out", str(out),
-                *(["--reg-factors", ",".join(spec["reg_factors"])] if spec.get("reg_factors") else [])]
-    return [sys.executable, "-m", "lightpfn.prior.generate", "--preset", spec["preset"], "--prior", item["prior"],
+                *(["--reg-factors", ",".join(spec["reg_factors"])] if spec.get("reg_factors") else []),
+                *(["--v5-factors", ",".join(sorted(item["v5_factors"]))] if item.get("v5_factors") else []),
+                *(["--fast-cdist"] if spec.get("fast_cdist") else []),
+                *(["--fast-prior"] if spec.get("fast_prior") else [])]
+    return [sys.executable, "-m", "lightpfn.prior.generate", "--preset", item_preset, "--prior", item["prior"],
             "--prior-version", str(item["version"]), "--geometry", spec["geometry"],
-            "--p-binary", str(item["p_binary"]), "--max-features", str(spec["max_features"]),
+            "--p-binary", str(item["p_binary"]), "--max-features", str(spec["max_features"]), *mc_arg,
             "--seed", str(seed), "--n-tasks", str(item["tasks"]), "--n-jobs", str(n_jobs),
             "--min-free-gb", str(min_free_gb), "--lookahead", str(lookahead), "--out", str(out),
-            *(["--typed"] if item.get("typed") else [])]
+            *(["--typed"] if item.get("typed") else []),
+            *(["--v5-factors", ",".join(sorted(item["v5_factors"]))] if item.get("v5_factors") else []),
+            *(["--fast-cdist"] if spec.get("fast_cdist") else []),
+            *(["--fast-prior"] if spec.get("fast_prior") else [])]
 
 
 def _nice():
@@ -263,7 +367,7 @@ def generate(stream, n_jobs=92, ahead=4, min_free_gb=30.0, lookahead=8, gb_per_k
                 out.parent.mkdir(parents=True, exist_ok=True)
                 with open(stream / f"gen_{item['label']}.log", "a") as f:
                     rc = run(cmd, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, preexec_fn=_nice).returncode
-                if rc == 0 and pool_complete(out, item["tasks"]):
+                if rc == 0 and pool_complete(out, item["tasks"], item.get("preset", spec.get("preset", "s1b"))):
                     break
                 log(f"chunk {k} {item['label']}: exit {rc}, incomplete; retry {attempt + 1}/{retries} in {poll * 5}s")
                 sleep(poll * 5)
@@ -322,7 +426,9 @@ def consume(stream, run_name, gpu, train_args, eval_script=None, chunks=None, np
         return 1
     state["state"] = "running"
     write_consumer(stream, run_name, state)
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTORCH_ALLOC_CONF="expandable_segments:True")
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu),
+               PYTORCH_ALLOC_CONF="expandable_segments:True",
+               PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     run_dir = ROOT / "runs" / "train" / run_name
     total = min(chunks * spec["chunk_steps"], spec.get("total_steps", spec["chunks"] * spec["chunk_steps"]))
     for k in range(state["done"], until):
@@ -404,6 +510,11 @@ def main(argv=None):
     i.add_argument("--passes", type=int, default=1, help="times training reads each chunk")
     i.add_argument("--task", choices=("classification", "regression"), default="classification")
     i.add_argument("--reg-factors", default="", help="regression only, as generate.py; p_binary=0.4 (v3) / 0.78 (v4)")
+    i.add_argument("--fast-cdist", action="store_true", help="pass --fast-cdist to generate.py")
+    i.add_argument("--fast-prior", action="store_true", help="pass --fast-prior to generate.py")
+    i.add_argument("--preset", default="s1b", help="generate.py preset (s1b, s2, s4, ...)")
+    i.add_argument("--geometry", choices=("cap", "ratio"), default="ratio", help="generate.py feature geometry")
+    i.add_argument("--max-cells", type=int, default=None, help="optional generate.py --max-cells cap")
     g = sub.add_parser("gen")
     g.add_argument("stream", type=Path)
     g.add_argument("--n-jobs", type=int, default=92)
@@ -429,7 +540,9 @@ def main(argv=None):
     stream = args.stream.resolve()
     if args.action == "init":
         spec = make_spec(args.chunk_steps, args.chunks, args.consumers, args.prior, args.margin, args.tasks_per_step,
-                         args.passes, args.task, args.reg_factors, args.total_steps)
+                         args.passes, args.task, args.reg_factors, args.total_steps,
+                         fast_cdist=args.fast_cdist, fast_prior=args.fast_prior,
+                         preset=args.preset, geometry=args.geometry, max_cells=args.max_cells)
         stream.mkdir(parents=True, exist_ok=True)
         if (stream / "spec.json").exists() and load_spec(stream) != spec:
             raise SystemExit(f"{stream}/spec.json exists with other settings")

@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from lightpfn.model.lightpfn import Config, LightPFN
-from lightpfn.sklearn import LightPFNClassifier, stratified_subsample
+from lightpfn.sklearn import LightPFNClassifier, stratified_subsamples
 
 torch.set_num_threads(4)
 CONFIGS = {
@@ -160,13 +160,12 @@ class RecordingModel:
 
 
 def _old_plans(X, y, n_estimators, max_context, seed, S=16):
-    """The estimator planning of the wrapper before batching (commit 997455e), written out."""
+    """The estimator planning of the wrapper (complementary stratified subsamples when len(y) > max_context)."""
     rng = np.random.default_rng(seed)
+    row_sets = stratified_subsamples(rng, y, max_context, n_estimators) if len(y) > max_context else None
     out = []
     for e in range(n_estimators):
-        rows = np.arange(len(y))
-        if len(rows) > max_context:
-            rows = stratified_subsample(rng, y, max_context)
+        rows = np.arange(len(y)) if row_sets is None else row_sets[e]
         feats = np.arange(X.shape[1]) if e == 0 else rng.permutation(X.shape[1])
         slots = np.arange(S) if e == 0 else rng.permutation(S)
         out.append((X[rows][:, feats], y[rows], slots))
@@ -174,11 +173,80 @@ def _old_plans(X, y, n_estimators, max_context, seed, S=16):
 
 
 @pytest.mark.parametrize("device_batch", [0, 10**9, 2 * 80 * 6])
-def test_estimator_plans_unchanged(device_batch):
+def test_estimator_plans_unchanged(device_batch, monkeypatch):
     X, y = _wrapper_task(3)
     model = RecordingModel()
-    LightPFNClassifier(model=model, device="cpu", n_estimators=5, max_context=80, seed=7, batch_cells=device_batch).fit(X, y)
+    # no IQR view: whether a column activates it depends on the sampled rows, and this test is about the plans
+    monkeypatch.setenv("LIGHTPFN_FUSE_DISABLE", "views")
+    LightPFNClassifier(model=model, device="cpu", n_estimators=5, max_context=80, seed=7, batch_cells=device_batch,
+                       multiclass="native").fit(X, y)
     expected = _old_plans(X, np.unique(y, return_inverse=True)[1], 5, 80, 7)
     assert len(model.calls) == len(expected)
     for (Xc, yc, sc), (Xe, ye, se) in zip(model.calls, expected):
         assert np.array_equal(Xc, Xe, equal_nan=True) and np.array_equal(yc, ye) and np.array_equal(sc, se)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/ROCm GPU")
+@pytest.mark.parametrize("padded", [False, True])
+def test_gpu_rotbmm_and_colnorm_match_reference(padded, monkeypatch):
+    """Fused RoPE-in-weights bmm (RowRefinement/RowStage) and shared ColumnStage norm match fp32/legacy fp16."""
+    from lightpfn.precision import shared_fp16_view
+
+    device = torch.device("cuda")
+    model = _model(CONFIGS["B4"]).to(device)
+    fast = model.folded()
+    half = shared_fp16_view(fast)
+    B, n_train, n_test, m = 2, 320, 140, 17
+    Xtr, y, Xte = _task(B=B, n_train=n_train, n_test=n_test, m=m, C=3, seed=4)
+    Xtr, y, Xte = Xtr.to(device), y.to(device), Xte.to(device)
+    d = torch.tensor([m, m - 5], device=device) if padded else None
+    if padded:
+        Xtr = Xtr.clone(); Xte = Xte.clone()
+        Xtr[1, :, m - 5:] = 0.0; Xte[1, :, m - 5:] = 0.0
+
+    with torch.inference_mode():
+        ref_fp32 = fast.predict_logits(fast.encode(Xtr, y, d=d, n_classes=3, has_padding=padded), Xte)
+        with torch.autocast("cuda", dtype=torch.float16):
+            out_fast = half.predict_logits(half.encode(Xtr, y, d=d, n_classes=3, has_padding=padded), Xte)
+            monkeypatch.setenv("LIGHTPFN_FUSE_DISABLE", "rotbmm,colnorm")
+            out_legacy = half.predict_logits(half.encode(Xtr, y, d=d, n_classes=3, has_padding=padded), Xte)
+
+    assert torch.isfinite(out_fast).all()
+    torch.testing.assert_close(out_fast.float(), out_legacy.float(), rtol=0, atol=2e-3)
+    torch.testing.assert_close(out_fast.float(), ref_fp32.float(), rtol=0, atol=2e-3)
+    # Direct stage check on O(1) activations (validates non-trivial RoPE rotation, not near-zero weights)
+    cells = torch.randn(B, n_train, m, fast.cfg.col_dim, device=device, dtype=torch.float16)
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        monkeypatch.delenv("LIGHTPFN_FUSE_DISABLE", raising=False)
+        r_fast = half.refine(cells, d=d, has_padding=padded)
+        s_fast = half.row(cells, d=d, has_padding=padded)
+        monkeypatch.setenv("LIGHTPFN_FUSE_DISABLE", "rotbmm,colnorm")
+        r_leg = half.refine(cells, d=d, has_padding=padded)
+        s_leg = half.row(cells, d=d, has_padding=padded)
+    torch.testing.assert_close(r_fast.float(), r_leg.float(), rtol=0, atol=5e-3)
+    torch.testing.assert_close(s_fast.float(), s_leg.float(), rtol=0, atol=5e-3)
+    # In-place weight mutation (copy_/mul_) must invalidate _rot_cache via _version
+    monkeypatch.delenv("LIGHTPFN_FUSE_DISABLE", raising=False)
+    with torch.no_grad():
+        half.refine.broadcast[0].attn.q.weight.mul_(2.0)
+        half.row.blocks[0].attn.kv.weight.mul_(2.0)
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        r_mut_fast = half.refine(cells, d=d, has_padding=padded)
+        s_mut_fast = half.row(cells, d=d, has_padding=padded)
+        monkeypatch.setenv("LIGHTPFN_FUSE_DISABLE", "rotbmm,colnorm")
+        r_mut_leg = half.refine(cells, d=d, has_padding=padded)
+        s_mut_leg = half.row(cells, d=d, has_padding=padded)
+    torch.testing.assert_close(r_mut_fast.float(), r_mut_leg.float(), rtol=0, atol=5e-3)
+    torch.testing.assert_close(s_mut_fast.float(), s_mut_leg.float(), rtol=0, atol=5e-3)
+    # Also safe when model weights are genuine inference tensors (created inside inference_mode)
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        inf_m = _model(CONFIGS["B4"]).to(device).folded()
+        monkeypatch.delenv("LIGHTPFN_FUSE_DISABLE", raising=False)
+        assert torch.isfinite(inf_m.refine(cells, d=d, has_padding=padded)).all()
+        assert torch.isfinite(inf_m.row(cells, d=d, has_padding=padded)).all()
+    # Cache is stripped from pickled state and cleared on train()
+    assert "_rot_cache" not in half.refine.__getstate__()
+    assert "_rot_cache" not in half.row.__getstate__()
+    assert "_rot_cache" in half.refine.__dict__ and "_rot_cache" in half.row.__dict__
+    half.train()
+    assert "_rot_cache" not in half.refine.__dict__ and "_rot_cache" not in half.row.__dict__

@@ -1,49 +1,45 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/GioOtto/LightPFN/main/docs/assets/logo.svg" width="112" height="112" alt="LightPFN logo: a small table with one highlighted cell" />
-  <h1>LightPFN</h1>
-  <p><strong>Compact ~4.7M-parameter tabular foundation models for classification and regression.</strong></p>
-  <p>Pretrained only on synthetic data. scikit-learn estimators that run on CPU, CUDA, ROCm and Vulkan GPUs.</p>
+  <h1>LightPFN 2</h1>
 
   <p>
-    <a href="https://pypi.org/project/LightPFN/"><img alt="PyPI" src="https://img.shields.io/pypi/v/lightpfn?style=for-the-badge&color=111111&label=PyPI" /></a>
-    <a href="https://pypi.org/project/LightPFN/"><img alt="Total PyPI downloads" src="https://img.shields.io/pepy/dt/lightpfn?style=for-the-badge&label=downloads&labelColor=111111&color=brightgreen" /></a>
-    <a href="https://huggingface.co/ueuegio/LightPFN"><img alt="Weights on Hugging Face" src="https://img.shields.io/badge/Weights-Hugging%20Face-111111?style=for-the-badge&logo=huggingface&logoColor=white" /></a>
-    <a href="https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN15_report.pdf"><img alt="1.5 technical report (PDF)" src="https://img.shields.io/badge/1.5%20Report-PDF-8B1A1A?style=for-the-badge&logo=adobeacrobatreader&logoColor=white" /></a>
+    <a href="https://pypi.org/project/LightPFN/"><img alt="PyPI" src="https://img.shields.io/pypi/v/lightpfn?style=for-the-badge&color=black&label=PyPI" /></a>
+    <a href="https://pypi.org/project/LightPFN/"><img alt="Total PyPI downloads" src="https://img.shields.io/pepy/dt/lightpfn?style=for-the-badge&label=downloads&labelColor=black&color=brightgreen" /></a>
+    <a href="https://huggingface.co/ueuegio/LightPFN"><img alt="Weights on Hugging Face" src="https://img.shields.io/badge/Weights-Hugging_Face-black?style=for-the-badge&logo=huggingface&logoColor=white" /></a>
+    <a href="https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf"><img alt="Paper (PDF)" src="https://img.shields.io/badge/Paper-PDF-darkred?style=for-the-badge" /></a>
   </p>
+
+  <img src="https://raw.githubusercontent.com/GioOtto/LightPFN/main/docs/assets/banner.png" width="100%" alt="LightPFN" />
+
+  <p><strong>Tabular foundation models for classification (27.5M parameters) and regression (27.7M parameters).</strong></p>
+  <p>Pretrained only on synthetic data. scikit-learn estimators designed for GPU inference.</p>
 
   <p>
     <a href="https://github.com/GioOtto/LightPFN/blob/main/docs/en/GUIDE.md">User guide</a> &nbsp;&nbsp;
     <a href="https://github.com/GioOtto/LightPFN/blob/main/docs/en/RESULTS.md">Results</a> &nbsp;&nbsp;
-    <a href="https://github.com/GioOtto/LightPFN/blob/main/docs/en/VULKAN.md">Vulkan backend</a> &nbsp;&nbsp;
-    <a href="https://github.com/GioOtto/LightPFN/blob/main/docs/en/TRAINING.md">Training</a> &nbsp;&nbsp;
-    <a href="https://github.com/GioOtto/LightPFN/blob/main/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/GioOtto/LightPFN/blob/main/docs/en/TRAINING.md">Training</a>
   </p>
   <p><strong>English</strong> &nbsp; <a href="https://github.com/GioOtto/LightPFN/blob/main/README.it.md">Italiano</a></p>
 </div>
 
-LightPFN is a family of prior-data fitted networks: transformers pretrained once on millions of synthetic tables.
-`fit` encodes your training set as context and `predict_proba`, `predict` or `predict_quantiles` answer in one
-forward pass. Nothing is trained on your data and there are no hyperparameters to tune.
+LightPFN is a transformer pretrained on synthetic tables for in-context learning. `fit()` prepares the
+training table as context. The estimator uses that context to predict without updating the model weights.
+Pretraining uses neither distillation nor weights or outputs from other tabular foundation models.
 
-- **Small:** 4.61M parameters for the classifier (2 to 10 classes), 4.77M for the regressor (mean and 999
-  quantiles), about 19 MB of weights each. Designed to run on a laptop CPU as well as on a GPU.
-- **Accurate without tuning:** on the official [TabArena](https://huggingface.co/spaces/TabArena/leaderboard)
-  leaderboard (11 November 2026), LightPFN 1.5 ranks above every tree-based method over all 51 datasets and in
-  classification, tuned and ensembled ones included, and is on the Pareto fronts of Elo against train and inference time.
-- **Fast:** fp16 inference on CUDA/ROCm, and a Vulkan backend for AMD, Intel and NVIDIA GPUs without CUDA or ROCm.
-- **Open:** code, weights and the training pipeline under Apache 2.0. Trained from scratch on synthetic data only,
-  with no distillation and no weights or outputs of other tabular foundation models.
+- **Classification.** `LightPFNClassifier` supports 2 to 10 classes natively. For more classes, `fit()` builds class
+  hierarchies. Use `predict()` for labels and `predict_proba()` for class probabilities.
+- **Regression.** `LightPFNRegressor` returns the predictive mean with `predict()` and quantiles with
+  `predict_quantiles()`.
 
 ## Install
 
 ```bash
-pip install LightPFN             # CPU, CUDA or ROCm, through your PyTorch install
-pip install "LightPFN[vulkan]"   # adds the Vulkan GPU backend
+pip install lightpfn
 ```
 
-Python 3.10 or newer. The first `fit` downloads the needed checkpoint (about 19 MB) from
-[Hugging Face](https://huggingface.co/ueuegio/LightPFN) at the commit pinned in the package. On a CPU-only machine,
-install PyTorch from its CPU index first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+LightPFN requires Python 3.10 or later and PyTorch 2.6 or later. For GPU inference, install a PyTorch build with CUDA or ROCm support for your GPU.
+
+By default, the first `fit()` loads the estimator's checkpoint from Hugging Face at the revision pinned
+in the package (`9bada8372358f06ff6db9a4e283f59c6928929ba`) and downloads it if it is missing from the cache.
 
 ## Quick start
 
@@ -61,59 +57,129 @@ proba = clf.predict_proba(X_test)
 X, y = load_diabetes(return_X_y=True)
 X_train, X_test, y_train, y_test = train_test_split(X, y, random_state=0)
 reg = LightPFNRegressor().fit(X_train, y_train)
-pred = reg.predict(X_test)
-interval = reg.predict_quantiles(X_test, quantiles=[0.1, 0.9])
+mean = reg.predict(X_test)
+quantiles = reg.predict_quantiles(X_test)
 ```
 
-pandas DataFrames go in as they are: category, string, object and bool columns, and missing values, are handled
-natively. With the default `cat="auto"`, integer columns with 2 to 20 distinct values are also treated as
-categorical. The estimators work with `Pipeline`, `GridSearchCV`, `clone` and `cross_val_score`. More in
-[examples/](https://github.com/GioOtto/LightPFN/tree/main/examples) and in the
-[user guide](https://github.com/GioOtto/LightPFN/blob/main/docs/en/GUIDE.md).
+Both estimators accept NumPy arrays and pandas DataFrames. They handle missing feature values and pandas
+category, string, object and boolean columns directly. With `fit(cat="auto")`, they also detect numeric columns
+with a small number of distinct integer values as categorical. The estimators work with scikit-learn
+`Pipeline`, `GridSearchCV`, `clone` and `cross_val_score`.
 
-## Devices and precision
+## Parameters
 
-`device="auto"` (default) uses a CUDA or ROCm GPU through PyTorch, else a Vulkan GPU, else the CPU; `"cpu"`,
-`"cuda[:i]"` and `"vulkan[:i]"` select one explicitly, and the environment variable `LIGHTPFN_DEVICE` replaces
-`"auto"`. On CUDA/ROCm, `precision="auto"` runs fp16 from 2,048 context cells per member and silently retries
-any non-finite block in fp32; `precision="fp32"` forces float32. CPU and Vulkan run fp32. Details in
-[Devices](https://github.com/GioOtto/LightPFN/blob/main/docs/en/GUIDE.md#devices) and in the
-[Vulkan backend](https://github.com/GioOtto/LightPFN/blob/main/docs/en/VULKAN.md).
+| Parameter | Meaning |
+|---|---|
+| `device` | `"auto"` by default. Selects the inference device. |
+| `n_estimators` | Number of ensemble members. The default is `8`. |
+| `max_context` | `"auto"` adapts the context size. `None` disables row subsampling. A positive integer caps the training rows per member and must be at least the class count for classification. |
+| `random_state` | Random seed for reproducible sampling and ensemble construction. |
+
+**Advanced.** On wide tables, `max_features=500` screens columns using only the training data.
+`max_features=None` disables the screen. The classifier's `multiclass="decomp"` (default) supplements native
+multiclass predictions with binary predictions, while `"native"` uses native multiclass predictions alone
+within the native class range. `cache_context` controls reuse of fitted contexts across prediction calls.
+`precision` selects numerical precision. Weight loading options control the checkpoint source, revision
+and local cache. [User guide](https://github.com/GioOtto/LightPFN/blob/main/docs/en/GUIDE.md)
+
+## Devices
+
+LightPFN 2.0 targets GPUs via CUDA or ROCm in PyTorch. Both use `"cuda"` or `"cuda:<index>"`. CPU inference
+works with `"cpu"`. By default, `"auto"` looks for CUDA or ROCm, then Vulkan, then CPU. `LIGHTPFN_DEVICE`
+overrides `"auto"`. The 2.0 checkpoints require PyTorch. If automatic device selection finds Vulkan
+for these checkpoints, it falls back to CPU with a warning. [Vulkan compatibility](https://github.com/GioOtto/LightPFN/blob/main/docs/en/VULKAN.md)
 
 ## Results
 
-| Benchmark | LightPFN |
-|---|---|
-| TabArena official leaderboard, all 51 datasets (1.5.1, 11 November 2026) | 31st of 99, Elo 1447 (+53 / -61), above every tree-based method; only KNN trains faster, only EBM predicts faster |
-| TabArena official leaderboard, 38 classification datasets | 28th of 103, Elo 1468 (+63 / -62), above every tree-based method |
-| TabArena official leaderboard, 13 regression datasets | 47th of 101, Elo 1431 (+129 / -99), above default CatBoost (1410), below tuned gradient boosting; fastest training of all entries |
-| 55 OpenML-CC18 classification datasets outside TabArena (1.5, one member) | mean AUC 0.910 (default CatBoost 0.902) |
-| 23 OpenML regression datasets outside TabArena (1.5) | lower RMSE than default CatBoost on 22 of 23 |
-| GPU speed, TabArena protocol (8-fold bagging and refit), 31 classification tasks (1.5.1 vs 1.1.0, same RTX 5090) | 1.65x faster training, 1.64x faster prediction (geometric means) |
+### TabArena-Lite
 
-Larger foundation models (TabICLv2, Kumo-Tabular, Seldon) remain ahead, clearly so in regression. Above
-`max_context` rows (20,000 per classification member, 50,000 in regression) the context is subsampled. Tables,
-protocols and confidence intervals: [docs/en/RESULTS.md](https://github.com/GioOtto/LightPFN/blob/main/docs/en/RESULTS.md).
+We ran LightPFN 2 on one RTX PRO 6000 and combined its results with the TabArena-Lite snapshot's cached results
+for the same splits (December 2026). LightPFN 2 ranks **20th of 115** single-method configurations by Elo. The
+comparison excludes multi-method systems. We measured LightPFN with a warm kernel compilation cache. Competitor
+timings reflect their original hardware and conditions. The Lite benchmarks were used to select inference settings.
+
+| Tasks | Elo (95% bootstrap interval) |
+|---|---:|
+| All tasks | 1,613 (+78 / -77) |
+| Classification | 1,629 (+95 / -102) |
+| Regression | 1,724 (+174 / -148) |
+
+Across all tasks, the benchmark reports **0.54 s per 1,000 training rows** and **0.06 s per 1,000 test rows**
+for LightPFN 2. The benchmark's training procedure includes bagging and refit. No entry with a higher Elo has
+a shorter training, prediction or total time: LightPFN 2 is on the Elo versus training, prediction and total
+time Pareto fronts overall and in the classification and regression views.
+
+On the same Lite leaderboard, LightPFN 2.0 gains **200 Elo** over LightPFN 1.5 (1,413). Tuned and ensembled CatBoost scores 1,383,
+LightGBM 1,385 and XGBoost 1,348. Default CatBoost scores 1,338. Tuned and ensembled CatBoost reports
+2,839 s of training per 1,000 training rows, including CPU tuning.
+
+Causilo 1.5, Kumo Tabular and LimiX-2 lead the all-task comparison, with Elo scores from 2,058 to 2,143.
+
+### BeyondArena-Lite
+
+On the 142 tasks in BeyondArena's `core2k lite` slice, LightPFN 2 scores **1,228 Elo (+32 / -30, 95% bootstrap interval)**
+and ranks **15th of 49** single-method configurations. It has the shortest reported prediction time in this
+comparison, **0.22 s per 1,000 test rows**.
+
+### Large tables
+
+Synthetic binary classification on one RTX PRO 6000 (96 GB), with 20,000 test rows and one timed fit and
+prediction per setting. The runner preloads the LightPFN weights.
+
+| Training table | Fit and predict, one estimator with the whole table in context | Fit and predict, defaults (8 estimators, adaptive context) |
+|---|---:|---:|
+| 10M rows × 20 features | 26 s | 14 s |
+| 10M rows × 500 features | 13 min (61 GiB peak GPU memory increase) | 3.6 min |
+
+In a separate comparison on the same GPU, we timed one fit and probability prediction per setting on synthetic
+binary tables with 20 features and 1,000 test rows. Models used one ensemble member with exposed row, context
+and column caps lifted where supported. FirePFN used `feature_selection="none"` and `max_context_rows=None`.
+The standard limit was 20 minutes per competitor point. The extended FirePFN ladder used a longer limit.
+
+| Model | 1M rows: fit and predict | Largest table completed |
+|---|---:|---:|
+| **LightPFN 2** | **3.7 s** | 20M rows (**10M in 25 s**) |
+| FirePFN | 41 s | 50M rows (10M in 4.7 min) |
+| TabICLv2 | 93 s | 2.1M rows |
+| Kumo Tabular S | 109 s | 1M rows |
+| Kumo Tabular | 365 s | 1M rows |
+| Causilo 1.5 | 414 s | 1M rows (out of memory at 2.1M) |
+| LimiX-2 | Timed out at 20 min | 524k rows |
+
+On the 1,048,576-training-row table, AUC on the 1,000 test rows was 0.903 for Kumo Tabular, 0.904 for
+Causilo 1.5 and 0.895 for LightPFN 2.
+At 20M rows the one-pass memory requirement exceeds available GPU memory, so LightPFN 2 uses a slower
+memory-saving path (706 s).
+FirePFN is faster there (614 s) and also completes 50M rows (27 min). LightPFN 2 was tested up to 20M rows.
+
+<p align="center"><img src="https://raw.githubusercontent.com/GioOtto/LightPFN/main/docs/assets/scaling.png" width="560" alt="Fit and predict time against training rows for LightPFN 2 and six other tabular foundation models" /></p>
+
+Figure 1 of the [paper](https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf). Panel (a) shows fit plus prediction time with one member per model, and also
+shows LightPFN 2 with eight members and both caps lifted. Panel (b) shows each competitor's time divided by the
+single-member LightPFN 2 time on the same table. Crosses mark the first incomplete point shown for each competitor.
 
 ## How it works
 
-<p align="center"><img src="https://raw.githubusercontent.com/GioOtto/LightPFN/main/docs/assets/architecture.png" width="100%" alt="LightPFN architecture: cell embedding, two column stages, row refinement and compression, in-context learning, retrieval decoder" /></p>
-
-Each cell is embedded from its value, its rank in the column and a missing-value flag; a categorical adapter adds
-level-aware embeddings and ordered target statistics. Two column stages with induced attention read each column,
-a row stage compresses each row into one vector, and seven in-context blocks let test rows attend to the training
-rows. A retrieval decoder turns that attention into class probabilities, or into target moments read by a
-quantile head. Pretraining uses only synthetic tasks from structural causal graph and rule priors, with a final
-stage on tables of up to 60,000 rows; the classifier is then fine-tuned on tables of 64 to 500 features. See the
-[1.5 technical report](https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN15_report.pdf) and the
-[training guide](https://github.com/GioOtto/LightPFN/blob/main/docs/en/TRAINING.md).
-
-The 1.1 weights stay available: `pip install lightpfn==1.1.0`, or
-`LightPFNClassifier(revision="bd389ab59a89dd0e05c9ecb7c642c08ee52e9637", precision="fp32")`.
+The table encoder embeds the cells, refines them along columns and rows, and compresses each row to one vector.
+In each of ten softmax blocks, the 32 learned tokens and up to `K` labelled hub rows attend to the whole
+context. Other context rows and test rows attend to the hub. A seeded stratified order balances class or
+target-quantile coverage, and the hub window rotates between blocks. A middle linear-attention block
+summarizes the context and learned tokens. Each test row reads that summary independently. The softmax blocks
+use dense context attention up to `K` rows. At fixed `K`, their context interaction cost grows linearly beyond
+that point. In a one-seed comparison at 5M parameters, the hybrid design's paired 95% intervals versus dense
+attention included zero for AUROC on 55 OpenML-CC18 classification tasks and for CRPS on 15 long-context
+regression tasks. [Paper](https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf)
 
 ## Citation
 
 ```bibtex
+@misc{ottoboni2026lightpfn2,
+  title  = {{LightPFN} 2: Hub-and-Spoke In-Context Learning for Tables with Millions of Rows},
+  author = {Ottoboni, Giorgio},
+  year   = {2026},
+  url    = {https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN2_paper.pdf}
+}
+
 @techreport{ottoboni2026lightpfn15,
   title  = {{LightPFN} 1.5: Native categoricals, quantile regression, and fast portable inference under 5 million parameters},
   author = {Ottoboni, Giorgio},
@@ -122,12 +188,10 @@ The 1.1 weights stay available: `pip install lightpfn==1.1.0`, or
 }
 ```
 
-The [report of 1.1](https://github.com/GioOtto/LightPFN/blob/main/paper/LightPFN_report.pdf) is cited in
-[CITATION.cff](https://github.com/GioOtto/LightPFN/blob/main/CITATION.cff). Bug reports and focused pull
-requests are welcome: see [CONTRIBUTING](https://github.com/GioOtto/LightPFN/blob/main/.github/CONTRIBUTING.md).
-
 ## License
 
-Code and weights: [Apache License 2.0](https://github.com/GioOtto/LightPFN/blob/main/LICENSE), with the
-attribution notice in [NOTICE](https://github.com/GioOtto/LightPFN/blob/main/NOTICE). Dependencies keep their own
-licenses ([THIRD_PARTY_LICENSES](https://github.com/GioOtto/LightPFN/blob/main/docs/THIRD_PARTY_LICENSES.md)).
+Code and weights use the [Apache License 2.0](https://github.com/GioOtto/LightPFN/blob/main/LICENSE), with the
+attribution notice in [NOTICE](https://github.com/GioOtto/LightPFN/blob/main/NOTICE), as for LightPFN 1.x.
+Dependencies keep their own licenses
+([THIRD_PARTY_LICENSES](https://github.com/GioOtto/LightPFN/blob/main/docs/THIRD_PARTY_LICENSES.md)).
+To keep the 1.5.1 weights and inference behavior, install `lightpfn==1.5.1`.

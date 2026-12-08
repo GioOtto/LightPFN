@@ -112,6 +112,11 @@ class VulkanLightPFN:
 
     def __init__(self, model, adapter=None):
         cfg = model.cfg
+        if getattr(cfg, "icl_mode", "dense") != "dense":
+            raise NotImplementedError(
+                f"Vulkan backend supports icl_mode='dense' only, got {cfg.icl_mode!r}; "
+                "use device='cpu' or device='cuda'"
+            )
         for dim, heads in ((cfg.col_dim, cfg.col_heads), (cfg.col_dim, cfg.row_heads),
                            (cfg.icl_dim, cfg.icl_heads), (cfg.icl_dim, cfg.decoder_heads)):
             if heads <= 0 or dim <= 0 or dim % (4 * heads):

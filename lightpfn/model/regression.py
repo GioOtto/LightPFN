@@ -17,6 +17,15 @@ import torch
 from torch import nn
 
 TAUS = torch.arange(1, 1000, dtype=torch.float32) / 1000
+_TAUS_CACHE: dict[torch.device, torch.Tensor] = {}
+
+
+def _taus_on(device: torch.device) -> torch.Tensor:
+    t = _TAUS_CACHE.get(device)
+    if t is None:
+        t = TAUS.to(device)
+        _TAUS_CACHE[device] = t
+    return t
 
 
 class QuantileHead(nn.Module):
@@ -26,9 +35,10 @@ class QuantileHead(nn.Module):
         super().__init__()
         self.net = nn.Sequential(nn.Linear(width + 2, 128), nn.GELU(), nn.Linear(128, 999))
 
-    def forward(self, h, mean, scale):
+    def forward(self, h, mean, scale, *, sort=True):
         delta = self.net(torch.cat([h, mean.to(h.dtype), scale.to(h.dtype)], -1)).float()
-        return (mean + scale * delta).sort(-1).values
+        q = mean + scale * delta
+        return q.sort(-1).values if sort else q
 
 
 class RegressionModules(nn.Module):
@@ -41,9 +51,9 @@ class RegressionModules(nn.Module):
         self.head = QuantileHead(cfg.icl_dim)
 
 
-def normalize_targets(y):
+def normalize_targets(y, validate=True):
     """y: (B, n) context targets -> float32 z, float64 mean and scale (B,). Finite targets only."""
-    if y.ndim != 2 or not y.is_floating_point() or not bool(torch.isfinite(y).all()):
+    if y.ndim != 2 or not y.is_floating_point() or (validate and not bool(torch.isfinite(y).all())):
         raise ValueError("regression targets must be a finite float (B, n) tensor")
     y64 = y.double()
     mean = y64.mean(1)
@@ -54,7 +64,7 @@ def normalize_targets(y):
 def pinball_loss(quantiles, targets, reduction="task"):
     """Mean pinball loss over the 999 levels: quantiles (B, M, 999), targets (B, M) in the same units.
     reduction "task": (B,) mean over query rows; "mean": a scalar."""
-    taus = TAUS.to(quantiles.device)
+    taus = _taus_on(quantiles.device)
     # Training normalizes query targets in float64: with a nearly constant context they can exceed
     # float32 even when the original targets are finite (e.g. 1e35 / 1e-6). Keep that precision.
     error = targets[..., None] - quantiles.float()

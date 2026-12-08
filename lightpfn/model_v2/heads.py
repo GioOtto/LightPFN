@@ -20,7 +20,7 @@ class Retrieval(nn.Module):
         self.q = nn.Linear(width, width, bias=False)
         self.k = nn.Linear(width, width, bias=False)
         # Learned gains multiply the attention logits outside the bounded scaling; at 30k steps of
-        # v2_A3L_lr1e3 their per-channel product reached 7.9 (runs/v2_arch/instability_20261031/QK_GAINS.md).
+        # v2_A3L_lr1e3 their per-channel product reached 7.9.
         self.q_norm = nn.RMSNorm(64, eps=1e-6, elementwise_affine=qk_affine)
         self.k_norm = nn.RMSNorm(64, eps=1e-6, elementwise_affine=qk_affine)
         # head mode still builds (then drops) the legacy module, like icl_scale_mode="log": the

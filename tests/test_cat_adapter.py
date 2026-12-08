@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from lightpfn import LightPFNClassifier
-from lightpfn.model.catstats import N_COUNT, context_stats, query_stats
+from lightpfn.model.catstats import N_COUNT, combined_stats, context_stats, query_stats
 from lightpfn.model.lightpfn import CellEmbedder, Config, LightPFN
 
 torch.set_num_threads(4)
@@ -460,3 +460,71 @@ def test_adapter_does_not_double_the_fourier_activation_work(monkeypatch):
     out = cells.embed(z, torch.rand_like(z), torch.zeros_like(z), catg=catg)
     assert out.shape == (2, 4, 5, cfg.col_dim)
     assert sum(work) == z.numel() * cfg.n_freq  # one Fourier expansion per group member
+
+
+@pytest.mark.parametrize("n,B,M,kind", [
+    (1, 1, 3, "missing"), (1, 3, 0, "random"), (9, 3, 5, "random"),
+    (9, 1, 4, "single"), (9, 3, 6, "missing"), (25, 4, 11, "random"),
+])
+@pytest.mark.parametrize("regression", [False, True])
+def test_combined_stats_matches_context_and_query_stats(n, B, M, kind, regression):
+    g = torch.Generator().manual_seed(17 + n + B + M + int(regression))
+    C = 1 if regression else 6
+    x_tr = torch.randint(0, 4, (B, n, 5), generator=g).float()
+    x_te = torch.randint(0, 7, (B, M, 5), generator=g).float()
+    x_tr[0, :, 0] = float("nan")
+    if M > 0:
+        x_te[:, 0] = float("nan")
+    if kind == "missing":
+        x_tr.fill_(float("nan"))
+    elif kind == "single":
+        x_tr.fill_(2.0)
+    y = torch.randn(B, n, 1, generator=g) if regression else torch.randint(0, 3, (B, n), generator=g)
+    cat = torch.ones(B, 5, dtype=torch.bool)
+    if B > 1:
+        cat[0] = False
+        cat[1, 1:] = False
+    perm = torch.stack([torch.randperm(n, generator=g) for _ in range(B)])
+    ref_ctx, tab = context_stats(x_tr, y, cat, C, smooth=1.7, perm=perm)
+    ref_qry = query_stats(tab, x_te)
+    ref = torch.cat([ref_ctx, ref_qry], dim=1)
+    X_all = torch.cat([x_tr, x_te], dim=1)
+    mc = int(cat.sum(1).max())
+    feats, cols, valid = combined_stats(X_all, y, cat, C, n, smooth=1.7, perm=perm, mc=mc)
+    full = torch.zeros(B, n + M, 5, C + N_COUNT)
+    full.scatter_(2, cols[:, None, :, None].expand_as(feats), feats)
+    torch.testing.assert_close(full, ref, atol=1e-6, rtol=1e-6)
+    # mc=None path agrees identically
+    feats2, cols2, valid2 = combined_stats(X_all, y, cat, C, n, smooth=1.7, perm=perm)
+    assert torch.equal(feats, feats2) and torch.equal(cols, cols2) and torch.equal(valid, valid2)
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_combined_stats_row_padded_matches_unpadded_per_task(regression):
+    g = torch.Generator().manual_seed(42 + int(regression))
+    B, n_max, M, m = 3, 18, 7, 5
+    C = 1 if regression else 4
+    n_tr = torch.tensor([6, 18, 11])
+    X = torch.randint(0, 5, (B, n_max + M, m), generator=g).float()
+    X[:, 2, 1] = float("nan")
+    X[:, n_max + 1, 0] = float("nan")
+    y = torch.randn(B, n_max, 1, generator=g) if regression else torch.randint(0, C, (B, n_max), generator=g)
+    cat = torch.tensor([[True, False, True, False, False],
+                        [False, True, True, True, False],
+                        [False, False, False, False, False]])
+    perms = [torch.randperm(int(n_tr[b]), generator=g) for b in range(B)]
+    perm_pad = torch.stack([torch.cat([perms[b], torch.arange(int(n_tr[b]), n_max)]) for b in range(B)])
+    feats, cols, valid = combined_stats(X, y, cat, C, n_max, smooth=1.3, perm=perm_pad,
+                                        mc=int(cat.sum(1).max()), n_train_per_task=n_tr)
+    full = torch.zeros(B, n_max + M, m, C + N_COUNT)
+    full.scatter_(2, cols[:, None, :, None].expand_as(feats), feats)
+    for b in range(B):
+        nb = int(n_tr[b])
+        if not bool(cat[b].any()):
+            assert torch.equal(full[b], torch.zeros_like(full[b]))
+            continue
+        ref_ctx, tab = context_stats(X[b:b+1, :nb], y[b:b+1, :nb], cat[b:b+1], C, smooth=1.3, perm=perms[b][None])
+        ref_qry = query_stats(tab, X[b:b+1, n_max:])
+        torch.testing.assert_close(full[b:b+1, :nb], ref_ctx, atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(full[b:b+1, n_max:], ref_qry, atol=1e-6, rtol=1e-6)
+        assert torch.equal(full[b, nb:n_max], torch.zeros_like(full[b, nb:n_max]))

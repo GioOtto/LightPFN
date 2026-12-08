@@ -38,6 +38,9 @@ PRESETS = {
     "s2": dict(n_min=1024, n_max=10240, train_min=0.5, train_max=0.9, group_size=4),
     "s3": dict(n_min=4096, n_max=50000, train_min=0.6, train_max=0.9, group_size=2),
     "s4": dict(n_min=4096, n_max=60000, train_min=0.6, train_max=0.9, group_size=2),
+    # 13 Nov 2026: long-table stage up to 100,000 rows (runs/long100k_20261113/PROTOCOL.md); appended, so the
+    # other presets, their seeds and meta.json are unchanged.
+    "s5": dict(n_min=4096, n_max=100000, train_min=0.6, train_max=0.9, group_size=2),
 }
 P_BINARY = 0.4
 P_RESAMPLE = 0.5
@@ -47,11 +50,11 @@ MAX_ABS_X = 1000.0
 ROWS_PER_FEATURE = 8
 P_UNCAPPED = 0.1
 RATIO_BANDS = [(0.7, 0.01, 0.06), (0.2, 0.06, 0.15), (0.1, 0.15, 0.5)]
-PRIORS = ["graph", "tree", "rule", "additive"]  # append: legacy seed coordinates must not change
+PRIORS = ["graph", "tree", "rule", "additive", "nominal", "smooth"]  # append: legacy seed coordinates must not change
 # Remove constant features, retain duplicates, and rank-match resampling quotas.
-PRIOR_VERSIONS = {"graph": 4, "tree": 4, "rule": 1, "additive": 1}
-SUPPORTED_VERSIONS = {"graph": (3, 4), "tree": (4,), "rule": (1,), "additive": (1,)}
-DEFAULT_VERSIONS = {"graph": 3, "tree": 4, "rule": 1, "additive": 1}
+PRIOR_VERSIONS = {"graph": 4, "tree": 4, "rule": 1, "additive": 1, "nominal": 1, "smooth": 1}
+SUPPORTED_VERSIONS = {"graph": (3, 4), "tree": (4,), "rule": (1,), "additive": (1,), "nominal": (1,), "smooth": (1,)}
+DEFAULT_VERSIONS = {"graph": 3, "tree": 4, "rule": 1, "additive": 1, "nominal": 1, "smooth": 1}
 MAX_LEVELS = np.iinfo(np.int16).max  # stored level IDs (cat_codes) are int16, -1 = no column
 FILTER_TRIES = 63  # initial draft plus retries; every draft is checked, never force-accepted
 MAX_TASK_DRAFTS = 128  # also bounds structural failures (constant columns, missing classes, ...)
@@ -79,15 +82,21 @@ def _prior():
 
 _PRIOR = None
 _THREAD_LIMIT = None
+_FAST_PRIOR = False
 
 
-def _init_worker(prior_name):
-    global _PRIOR, _THREAD_LIMIT
+def _init_worker(prior_name, fast_cdist=False, fast_prior=False):
+    global _PRIOR, _THREAD_LIMIT, _FAST_PRIOR
     from threadpoolctl import threadpool_limits
 
+    _FAST_PRIOR = bool(fast_prior)
+    if fast_cdist or fast_prior:
+        # Opt-in (--fast-cdist / --fast-prior, recorded in meta.json): vectorized general-p distances, not byte-identical.
+        from lightpfn.prior.fastmath import enable_fast_cdist
+        enable_fast_cdist()
     torch.set_num_threads(1)
     _THREAD_LIMIT = threadpool_limits(limits=1)
-    _PRIOR = _prior() if prior_name in ("graph", "rule") else None
+    _PRIOR = _prior() if prior_name in ("graph", "rule", "nominal", "smooth") else None
 
 
 def coordinate_seed(seed, prior, shard, group, task=0, domain=0):
@@ -120,14 +129,28 @@ def _graph_dataset(spec, n_gen):
     We use the same graph sampler/converters/preprocessing, but own the retry/shape policy.
     RandomDataset.sample iterates list(set(groups)); sorting x/y fixes PYTHONHASHSEED drift.
     """
-    from tabicl.prior.graph_lib._base import Context, Dataset, DatasetProperties
-    from tabicl.prior.graph_lib._dataset import RandomDataset, check_x_y_ancestors_overlap
-    from tabicl.prior.graph_lib._graph import RandomDAG
-    from tabicl.prior.graph_lib._graph_function import RandomGraphFunction
-    from tabicl.prior.graph_lib._properties import sample_categorical_sizes
-    from tabicl.prior._reg2cls import outlier_removing, standard_scaling
+    backend = spec.get("_graph_backend") or ("local_fast" if _FAST_PRIOR else "tabicl")
+    use_local = backend in ("local", "local_fast")
+    if use_local:
+        from dataclasses import asdict, replace
+        from lightpfn.prior import graph_lib as gl
+        from tabicl.prior._reg2cls import outlier_removing, standard_scaling
+        base_cfg = _PRIOR if _PRIOR is not None else _prior()
+        cfg = gl.PriorConfig(**asdict(base_cfg))
+        fast_mode = backend == "local_fast"
+        Context, Dataset, DatasetProperties = gl.Context, gl.Dataset, gl.DatasetProperties
+        check_x_y_ancestors_overlap = gl.check_x_y_ancestors_overlap
+        RandomDAG, RandomGraphFunction = gl.RandomDAG, gl.RandomGraphFunction
+        sample_categorical_sizes = gl.sample_categorical_sizes
+    else:
+        from tabicl.prior.graph_lib._base import Context, Dataset, DatasetProperties
+        from tabicl.prior.graph_lib._dataset import RandomDataset, check_x_y_ancestors_overlap
+        from tabicl.prior.graph_lib._graph import RandomDAG
+        from tabicl.prior.graph_lib._graph_function import RandomGraphFunction
+        from tabicl.prior.graph_lib._properties import sample_categorical_sizes
+        from tabicl.prior._reg2cls import outlier_removing, standard_scaling
+        cfg = _PRIOR if _PRIOR is not None else _prior()
 
-    cfg = _PRIOR if _PRIOR is not None else _prior()
     if spec.get("task") == "regression":
         from dataclasses import replace
         # Fit the SCM transforms on a separate draw, then transform fresh rows.
@@ -141,10 +164,15 @@ def _graph_dataset(spec, n_gen):
             from dataclasses import replace
             cfg = replace(cfg, cat_modes="softmax")
     if spec.get("task") == "regression":
-        from .reg_scm import context as regression_context
-        context, operator_counts = regression_context(cfg)
+        if use_local:
+            operator_counts = {}
+            context = Context(config=cfg, device="cpu", fast=fast_mode, reg_policy=True,
+                              operator_counts=operator_counts)
+        else:
+            from .reg_scm import context as regression_context
+            context, operator_counts = regression_context(cfg)
     else:
-        context = Context(config=cfg, device="cpu")
+        context = Context(config=cfg, device="cpu", fast=fast_mode) if use_local else Context(config=cfg, device="cpu")
     d = spec["n_features"]
     properties = DatasetProperties(
         n_train=n_gen, n_test=0,
@@ -152,7 +180,7 @@ def _graph_dataset(spec, n_gen):
                    "y": [0 if spec.get("balanced_target", False) or spec.get("task") == "regression"
                          else spec["n_classes"]]},
     )
-    sampler = RandomDataset(context).sampler
+    sampler = context.sampler if use_local else RandomDataset(context).sampler
     for _ in range(MAX_GRAPH_DRAWS):
         n_nodes = sampler.randint("n_nodes", cfg.min_n_nodes, cfg.max_n_nodes + 1, use_log=True)
         graph = RandomDAG(context).sample(n_nodes)
@@ -309,6 +337,10 @@ def generate_task(spec):
     if spec.get("task") == "regression":
         from lightpfn.prior.regression import generate_regression_task
         return generate_regression_task(spec)
+    if "v5_factors" in spec:
+        # Prior v5 (lightpfn.prior.v5, docs/prior_v5.md): graph v4 plus opt-in realism factors, own seed namespace.
+        from lightpfn.prior.v5 import generate_v5_task
+        return generate_v5_task(spec)
     if "lookup_probability" in spec:
         # Opt-in post-processing with its own seed namespace: the base task is the task without the flag.
         from lightpfn.prior.lookup import add_lookup_column
@@ -323,6 +355,12 @@ def generate_task(spec):
     if spec["prior"] == "additive":
         from lightpfn.prior.additive import generate_additive_task
         return generate_additive_task(spec)
+    if spec["prior"] == "nominal":
+        from lightpfn.prior.nominal import generate_nominal_task
+        return generate_nominal_task(spec)
+    if spec["prior"] == "smooth":
+        from lightpfn.prior.smooth import generate_smooth_task
+        return generate_smooth_task(spec)
     typed = bool(spec.get("typed")) and spec["prior"] == "graph"
     n, d, C = (spec[k] for k in ("n_rows", "n_features", "n_classes"))
     if (any(not isinstance(v, (int, np.integer)) for v in (n, d, C))
@@ -488,6 +526,10 @@ def assemble_group(rng, tasks, train_frac):
                 for i, (t, sel) in enumerate(zip(tasks, selections)):
                     oracle[i, :, :t[key].shape[1]] = t[key][sel]
                 group[key] = torch.from_numpy(oracle)
+    if all("nominal_meta" in t for t in tasks):
+        group["nominal_meta"] = [t["nominal_meta"] for t in tasks]
+    if all("smooth_meta" in t for t in tasks):
+        group["smooth_meta"] = [t["smooth_meta"] for t in tasks]
     if all("rule_meta" in t for t in tasks):
         group["rule_meta"] = [t["rule_meta"] for t in tasks]
         from lightpfn.prior.rules import evaluate_rule
@@ -496,7 +538,8 @@ def assemble_group(rng, tasks, train_frac):
     for key in ("resample_requested", "rejected", "invalid", "drafts", "filter_checks"):
         if all(key in t for t in tasks):
             group[key] = torch.tensor([t[key] for t in tasks])
-    for key, dtype in (("lookup_column", torch.int16), ("lookup_levels", torch.int16), ("lookup_typed", torch.bool)):
+    for key, dtype in (("lookup_column", torch.int16), ("lookup_levels", torch.int16), ("lookup_typed", torch.bool),
+                       ("v5_flags", torch.int16), ("v5_draws", torch.int16), ("v5_oob_auc", torch.float32)):
         if all(key in t for t in tasks):
             group[key] = torch.tensor([t[key] for t in tasks], dtype=dtype)
     validate_group(group)
@@ -551,7 +594,7 @@ def validate_group(g, *, preset=None, max_features=None, group_size=None):
         if key in g and (g[key].dtype != torch.int64 or bool((g[key] < 0).any())):
             raise ValueError(f"invalid {key} diagnostics")
     if all(k in g for k in ("rejected", "invalid", "drafts", "filter_checks")):
-        minimum_checks = g["rejected"] + (0 if "rule_meta" in g or "additive_meta" in g else 1)
+        minimum_checks = g["rejected"] + (0 if any(k in g for k in ("rule_meta", "additive_meta", "nominal_meta", "smooth_meta")) else 1)
         if (not torch.equal(g["drafts"], g["rejected"] + g["invalid"] + 1)
                 or bool((g["filter_checks"] < minimum_checks).any())
                 or bool((g["filter_checks"] > g["drafts"]).any())
@@ -575,6 +618,22 @@ def validate_group(g, *, preset=None, max_features=None, group_size=None):
             if (k > codes.shape[2] or bool((codes[i, :, :k] < 0).any()) or bool((codes[i, :, k:] != -1).any())
                     or any(len(torch.unique(codes[i, :, j])) < 2 for j in range(k))):
                 raise ValueError("categorical codes disagree with the mask or are constant")
+    if any(k in g for k in ("v5_flags", "v5_draws", "v5_oob_auc")):
+        from lightpfn.prior.v5 import FLAGS as V5_FLAGS, check_flags
+        flags, draws, auc = g.get("v5_flags"), g.get("v5_draws"), g.get("v5_oob_auc")
+        if (not all(torch.is_tensor(t) and t.shape == (B,) for t in (flags, draws, auc))
+                or flags.dtype != torch.int16 or draws.dtype != torch.int16 or auc.dtype != torch.float32
+                or "cat_mask" not in g):
+            raise ValueError("invalid v5 diagnostics")
+        for i in range(B):
+            check_flags(flags[i], draws[i])
+            if int(flags[i]) & V5_FLAGS["highcard"] and not bool(g["cat_mask"][i].any()):
+                raise ValueError("v5 highcard flag without a categorical column")
+            # The final AUC is measured exactly when a refiltered factor was applied.
+            measured = not bool(torch.isnan(auc[i]))
+            if measured != bool(int(flags[i]) & (V5_FLAGS["copula"] | V5_FLAGS["coarsen"] | V5_FLAGS["relabel"]
+                                                 | V5_FLAGS["highcard"])) or (measured and not 0 <= float(auc[i]) <= 1):
+                raise ValueError("v5 final AUC disagrees with the applied factors")
     if any(k in g for k in ("lookup_column", "lookup_levels", "lookup_typed")):
         col, levels, typed = (g.get(k) for k in ("lookup_column", "lookup_levels", "lookup_typed"))
         if (not all(torch.is_tensor(t) for t in (col, levels, typed)) or "cat_mask" not in g
@@ -589,6 +648,25 @@ def validate_group(g, *, preset=None, max_features=None, group_size=None):
             elif (j >= int(d[i]) or bool(g["cat_mask"][i, j]) != bool(typed[i])
                     or not 2 <= len(torch.unique(X[i, :, j])) <= int(levels[i])):
                 raise ValueError("lookup column disagrees with the mask or its levels")
+    if "nominal_meta" in g:
+        if (len(g["nominal_meta"]) != B or "cat_mask" not in g or bool((g["filter_checks"] != 0).any())
+                or bool(g["resample_requested"].any()) or bool((g["rejected"] != 0).any())):
+            raise ValueError("invalid nominal metadata/diagnostics")
+        for i, meta in enumerate(g["nominal_meta"]):
+            columns = [j for term in meta["term_columns"] for j in term] + list(meta["main_columns"])
+            if (not meta["term_columns"] or any(not isinstance(j, int) or not 0 <= j < int(d[i]) for j in columns)
+                    or meta["nominal_columns"] != int(g["cat_mask"][i].sum()) or meta["nominal_columns"] < 1):
+                raise ValueError("invalid nominal terms/mask")
+    if "smooth_meta" in g:
+        if (len(g["smooth_meta"]) != B or "cat_mask" not in g or bool((g["filter_checks"] != 0).any())
+                or bool(g["resample_requested"].any()) or bool(g["resampled"].any()) or bool((g["rejected"] != 0).any())):
+            raise ValueError("invalid smooth metadata/diagnostics")
+        for i, meta in enumerate(g["smooth_meta"]):
+            drivers = meta["drivers"]
+            if (meta["n_classes"] != int(nc[i]) or not drivers or len(set(drivers)) != len(drivers)
+                    or any(not isinstance(j, int) or not 0 <= j < int(d[i]) or bool(g["cat_mask"][i, j]) for j in drivers)
+                    or not 0 <= meta["noise_sigma"] <= 1):
+                raise ValueError("invalid smooth drivers/classes/noise")
     if "additive_meta" in g:
         if len(g["additive_meta"]) != B or bool((g["filter_checks"] != 0).any()) or bool(g["resample_requested"].any()):
             raise ValueError("invalid additive metadata/diagnostics")
@@ -696,6 +774,8 @@ def shard_specs(args, shard, n_groups):
             s["audit"] = True
         if hasattr(args, "lookup_probability"):
             s["lookup_probability"] = args.lookup_probability
+        if getattr(args, "v5_factors", None):
+            s["v5_factors"] = list(args.v5_factors)
     return specs, fractions
 
 
@@ -728,9 +808,24 @@ def generator_meta(args):
     if args.prior == "additive":
         from lightpfn.prior.additive import CONFIG
         extra = dict(additive_config=CONFIG)
+    if args.prior == "nominal":
+        from dataclasses import asdict
+        from lightpfn.prior.nominal import CONFIG as NOMINAL
+        from lightpfn.prior.v4 import CONFIG
+        extra = dict(prior_config=asdict(_prior()), modern_config=CONFIG, nominal_config=NOMINAL)
+    if args.prior == "smooth":
+        from dataclasses import asdict
+        from lightpfn.prior.smooth import CONFIG as SMOOTH
+        from lightpfn.prior.v4 import CONFIG
+        extra = dict(prior_config=asdict(_prior()), modern_config=CONFIG, smooth_config=SMOOTH)
     if hasattr(args, "lookup_probability"):
         from lightpfn.prior.lookup import CONFIG as LOOKUP
         extra["lookup_config"] = LOOKUP
+    if getattr(args, "v5_factors", None):
+        import hashlib
+        from lightpfn.prior.v5 import CONFIG as V5
+        extra["v5_config"] = V5
+        extra["v5_source_sha256"] = hashlib.sha256((Path(__file__).parent / "v5.py").read_bytes()).hexdigest()
     if getattr(args, "task", None) == "regression":
         import hashlib
         from dataclasses import asdict, replace
@@ -815,6 +910,27 @@ def check_resume(out, meta):
                     meta["prior"], meta["geometry"], meta["p_binary"], meta.get("max_cells"),
                     meta.get("min_features"))
                 n, d = specs[0]["n_rows"], specs[0]["n_features"]
+                v5 = meta.get("v5_factors")
+                v5_keys = ("v5_flags", "v5_draws", "v5_oob_auc")
+                if v5 and (any(k in g for k in v5_keys) if meta.get("task") == "regression" else
+                           any(k not in g for k in v5_keys)):
+                    raise ValueError("v5 diagnostics disagree with the declared v5 factors")
+                if not v5 and any(k in g for k in v5_keys):
+                    raise ValueError("v5 shard in a pool without v5 factors")
+                if meta.get("task") == "regression" and any(
+                        (t.get("v5", {}).get("factors") != v5) if v5 else ("v5" in t) for t in g["regression_meta"]):
+                    raise ValueError("regression shard disagrees with declared v5 factors")
+                if v5:
+                    # Every task's diagnostics must follow the deterministic plan of its own coordinates, so a valid
+                    # shard of another arm (same seed and geometry) cannot enter this pool.
+                    from lightpfn.prior.v5 import check_plan
+                    if meta.get("task") == "regression":
+                        for s, t in zip(specs, g["regression_meta"]):
+                            check_plan(dict(s, seed=[*s["seed"], 0x52454731]), v5, t["v5"]["flags"],
+                                       drawn=t["v5"]["drawn"])
+                    else:
+                        for s, f, dr in zip(specs, g["v5_flags"], g["v5_draws"]):
+                            check_plan(s, v5, f, draws=dr)
                 if meta.get("task") == "regression":
                     if meta.get("reg_factors") and any(
                             t.get("reg_factors") != meta["reg_factors"]
@@ -882,7 +998,7 @@ def main():
     p.add_argument("--prior", choices=PRIORS, default="graph")
     p.add_argument("--task", choices=["classification", "regression"], default="classification")
     p.add_argument("--prior-version", type=int, default=None,
-                   help="graph: 3 (legacy default) or 4; tree: 4; rule: 1")
+                   help="graph: 3 (legacy default) or 4; tree: 4; rule: 1; additive: 1; nominal: 1")
     p.add_argument("--geometry", choices=["cap", "ratio"], default="cap")
     p.add_argument("--p-binary", type=float, default=None)
     p.add_argument("--out", required=True)
@@ -905,6 +1021,17 @@ def main():
     p.add_argument("--reg-factors", default="",
                    help="regression recipe r2 (2026-11-05): comma list of filter,noise,tails,discrete; graph v4 needs "
                         "at least one; empty keeps the reviewed P0 exporter unchanged")
+    p.add_argument("--v5-factors", default="",
+                   help="prior v5 (lightpfn.prior.v5, docs/prior_v5.md): comma list of corr,coarsen,relabel,highcard or "
+                        "'all'; graph v4 classification, or graph v4 regression with --reg-factors; empty = off")
+    p.add_argument("--fast-cdist", action="store_true",
+                   help="vectorized general-p distances in the graph prior workers (lightpfn.prior.fastmath): "
+                        "faster tasks, same distribution, NOT byte-identical to pools made without it; "
+                        "recorded in meta.json")
+    p.add_argument("--fast-prior", action="store_true",
+                   help="use LightPFN's vectorized graph_lib port + SIMD distances (lightpfn.prior.graph_lib): "
+                        "2-4x faster CPU generation, mathematically equivalent distribution, NOT byte-identical "
+                        "to legacy pools; recorded in meta.json")
     p.add_argument("--lookup-probability", type=float, default=0.0,
                    help="graph v4 / typed v3 classification: share of tasks given a high-cardinality lookup column "
                         "(lightpfn.prior.lookup); 0 leaves the pool unchanged")
@@ -939,12 +1066,26 @@ def main():
     elif (getattr(args, "task", None) == "regression" or args.prior != "graph"
           or (args.prior_version in (None, 3) and not args.typed)):
         p.error("--lookup-probability applies to graph v4 or typed graph v3 classification")
+    from lightpfn.prior.v5 import FACTORS as V5_FACTORS
+    v5 = sorted(V5_FACTORS if args.v5_factors.strip() == "all"
+                else {f.strip() for f in args.v5_factors.split(",") if f.strip()})
+    if any(f not in V5_FACTORS for f in v5) or (args.v5_factors.strip() not in ("", "all") and (
+            not v5 or len(v5) != len([f for f in args.v5_factors.split(",") if f.strip()]))):
+        p.error(f"--v5-factors: choose among {','.join(V5_FACTORS)} (no duplicates) or 'all'")
+    if v5:
+        if args.prior != "graph" or args.prior_version != 4 or hasattr(args, "lookup_probability"):
+            p.error("--v5-factors needs --prior graph --prior-version 4 and no lookup")
+        if getattr(args, "task", None) == "regression" and not getattr(args, "reg_factors", None):
+            p.error("--v5-factors in regression needs the r2 --reg-factors")
+        args.v5_factors = v5
+    else:
+        del args.v5_factors  # off: specs and meta.json stay exactly as before
     if args.min_features is None:
         del args.min_features  # off: specs and meta.json stay exactly as before
     elif args.geometry != "cap" or not 2 <= args.min_features <= args.max_features:
         p.error("--min-features needs --geometry cap and 2 <= min-features <= max-features")
     # Off flags stay out of meta.json, so existing pools resume and validate unchanged.
-    for flag in ("typed", "audit"):
+    for flag in ("typed", "audit", "fast_cdist", "fast_prior"):
         if not getattr(args, flag):
             delattr(args, flag)
     # Scheduling only: the shards are identical for every value, so it stays out of meta.json.
@@ -956,7 +1097,7 @@ def main():
         p.error("unsupported prior version")
     if args.p_binary is None:
         args.p_binary = (0.78 if args.prior == "rule" or (args.prior == "graph" and args.prior_version == 4)
-                         else 0.55 if args.prior == "additive" else P_BINARY)
+                         else 0.55 if args.prior in ("additive", "nominal", "smooth") else P_BINARY)
     G = PRESETS[args.preset]["group_size"]
     if (args.n_tasks <= 0 or args.n_tasks % G or args.groups_per_shard < 1 or args.n_jobs < 1
             or not 0 <= args.seed <= np.iinfo(np.uint32).max
@@ -982,8 +1123,20 @@ def main():
         print(f"pool {out}: {sum(lengths)*G} tasks present; shards {start}..{n_shards-1}", flush=True)
         if start >= n_shards:
             return
-        with mp.get_context("spawn").Pool(args.n_jobs, initializer=_init_worker, initargs=(args.prior,)) as pool:
-            pending, nxt, t0 = collections.deque(), start, time.monotonic()
+        if getattr(args, "fast_cdist", False) or getattr(args, "fast_prior", False):
+            from lightpfn.prior.fastmath import warmup_c_lib
+            warmup_c_lib()
+        initargs = ((args.prior, getattr(args, "fast_cdist", False), True)
+                    if getattr(args, "fast_prior", False)
+                    else (args.prior, getattr(args, "fast_cdist", False)))
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _commit_shard(shard_idx, groups_list):
+            atomic_write(out / f"shard_{shard_idx:06d}.pt", lambda f: torch.save(groups_list, f))
+
+        with (mp.get_context("spawn").Pool(args.n_jobs, initializer=_init_worker, initargs=initargs) as pool,
+              ThreadPoolExecutor(max_workers=1) as writer_pool):
+            pending, pending_writes, nxt, t0 = collections.deque(), collections.deque(), start, time.monotonic()
             while nxt < n_shards or pending:
                 while nxt < n_shards and len(pending) < lookahead:
                     if shutil.disk_usage(out).free / 1e9 < args.min_free_gb:
@@ -997,8 +1150,10 @@ def main():
                     break
                 shard, result, fractions = pending.popleft()
                 groups = assemble_shard(args, shard, result.get(), fractions)
-                # Shards are written in order, so a resume still sees a contiguous prefix.
-                atomic_write(out / f"shard_{shard:06d}.pt", lambda f: torch.save(groups, f))
+                # Keep at most 2 shards queued in the ordered background writer (bounds RAM, hides fsync/save).
+                while len(pending_writes) >= 2:
+                    pending_writes.popleft().result()
+                pending_writes.append(writer_pool.submit(_commit_shard, shard, groups))
                 rejected = sum(int(g["rejected"].sum()) for g in groups if "rejected" in g)
                 invalid = sum(int(g["invalid"].sum()) if "invalid" in g else
                               sum(sum(m["structural_rejections"].values()) for m in g.get("regression_meta", []))
@@ -1009,6 +1164,8 @@ def main():
                 dt, t0 = time.monotonic()-t0, time.monotonic()
                 print(f"shard {shard:06d}: {len(groups)*G/dt:.2f} tasks/s; "
                       f"filter rejected {rejected}/{checked} checks; structural rejects {invalid}/{drafts}", flush=True)
+            while pending_writes:
+                pending_writes.popleft().result()
 
 
 if __name__ == "__main__":

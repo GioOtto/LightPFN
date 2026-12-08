@@ -876,17 +876,21 @@ def test_v15_regressor_dataframe_and_memory_fallback(errors, monkeypatch):
     gpu = V15Regressor(plain, device="vulkan", n_estimators=2).fit(df.iloc[:n], y, cat="auto")
     assert gpu.fit_device_ == "vulkan"
     errors(gpu.predict(df.iloc[n:]), cpu.predict(df.iloc[n:]), "df_point_pred", atol=2e-5)
-    # Auto fallback when capacity is exceeded vs explicit error when device="vulkan".
+    # Capacity 1 still succeeds on Vulkan by running one member per group; capacity 0 falls back or raises.
     monkeypatch.setattr(reg_mod, "resolve_device", lambda device: "vulkan")
     auto = V15Regressor(plain, device="auto", n_estimators=2)
     auto._vk_net = gpu._vk_net
     auto._vk_key = (id(plain), "vulkan")
     monkeypatch.setattr(auto._vk_net, "train_capacity", lambda n, m: 1)
+    auto.fit(df.iloc[:n], y, cat="auto")
+    assert auto.fit_device_ == "vulkan" and len(auto.members_) == 2
+    errors(auto.predict(df.iloc[n:]), cpu.predict(df.iloc[n:]), "grouped_vk_pred", atol=2e-5)
+    monkeypatch.setattr(auto._vk_net, "train_capacity", lambda n, m: 0)
     with pytest.warns(RuntimeWarning, match="running this fit on the CPU"):
         auto.fit(df.iloc[:n], y, cat="auto")
     assert auto.fit_device_ == "cpu"
     errors(auto.predict(df.iloc[n:]), cpu.predict(df.iloc[n:]), "fallback_pred", atol=1e-6)
-    monkeypatch.setattr(gpu._vk_net, "train_capacity", lambda n, m: 1)
+    monkeypatch.setattr(gpu._vk_net, "train_capacity", lambda n, m: 0)
     with pytest.raises(MemoryError, match="training cells"):
         gpu.fit(df.iloc[:n], y, cat="auto")
     assert not hasattr(gpu, "ctx_")
