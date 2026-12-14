@@ -15,6 +15,7 @@ Same weights and Hugging Face revision as 2.0.0 and 2.0.1. Predictions of the ca
 - Fix out-of-memory errors in prediction when `fit` had already moved part of the encoded contexts to host memory,
   for example `LightPFNRegressor` with 60,000 features on a 48 GB GPU. Prediction now moves the remaining contexts
   too and loads them one at a time, with the same predictions.
+- The synthetic prior code in the repository supports scikit-learn 1.10, which changed a private tree constructor.
 - The tests now cover the launch limits, the fallbacks and wide tables. `tests/test_triton_ops.py` is part of the
   public tests and of the CI.
 
