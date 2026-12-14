@@ -162,12 +162,28 @@ def retry_smaller_context(attempt, release, n_context, enabled):
 OOM_QUERY_ROWS = (512, 128, 32)
 
 
+def _partly_offloaded(estimator):
+    """Whether the fit ran out of GPU memory and left some contexts in host memory and the later ones on the GPU."""
+    return {member[-1].dec_k.device.type for member in getattr(estimator, "members_", [])} == {"cpu", "cuda"}
+
+
+def _offload_remaining_contexts(estimator):
+    """Move the contexts still on the GPU to host memory too, so that predict holds one context at a time."""
+    shared = {id(t) for member in estimator.members_ for t in member[-1].stats.values() if isinstance(t, torch.Tensor)}
+    estimator._offload_contexts(0, shared)
+    estimator._host_memo = {}
+    if "ctx_" in estimator.__dict__:
+        estimator._set_ctx_alias()
+
+
 def retry_smaller_queries(estimator, attr, predict, enabled):
     """predict(estimator) for contexts kept by the fit; on a CUDA/ROCm out-of-memory, if enabled, predict(worker)
     again on a shallow copy whose query blocks (attr: "chunk_rows" or "query_rows") take the next size of
-    OOM_QUERY_ROWS. Each row's prediction does not depend on the block size beyond fp16 rounding (CUDA, 27.5M
-    regressor: mean |difference| 0.1% of the target's std, RMSE unchanged; fp32 3.5e-5). The size that worked is
-    kept for the estimator's later predictions (estimator._oom_query_rows); the last error is raised unchanged."""
+    OOM_QUERY_ROWS. When the fit left the contexts partly in host memory, the first retry moves the others there too
+    and keeps the block size, with the same predictions. Each row's prediction does not depend on the block size
+    beyond fp16 rounding (CUDA, 27.5M regressor: mean |difference| 0.1% of the target's std, RMSE unchanged; fp32
+    3.5e-5). The size that worked is kept for the estimator's later predictions (estimator._oom_query_rows); the last
+    error is raised unchanged."""
     worker, rows = estimator, getattr(estimator, "_oom_query_rows", None)
     if rows is not None and rows < getattr(estimator, attr):
         worker = _with_attr(estimator, attr, rows)
@@ -177,10 +193,16 @@ def retry_smaller_queries(estimator, attr, predict, enabled):
             out = predict(worker)
             break
         except RuntimeError as exc:
-            if not sizes or not _is_oom(exc):
+            offload = enabled and _partly_offloaded(estimator)
+            if not (sizes or offload) or not _is_oom(exc):
                 raise
             reason = str(exc).split("\n")[0]
         # Outside the except block: the traceback no longer holds the tensors of the failed attempt.
+        if offload:
+            _offload_remaining_contexts(estimator)
+            gc.collect()
+            torch.cuda.empty_cache()
+            continue
         previous, rows = getattr(worker, attr), sizes.pop(0)
         warnings.warn(f"GPU out of memory predicting blocks of {previous} rows ({reason}); retrying with {rows}. "
                       "Same model (fp16 rounding may differ slightly); set a smaller "
@@ -202,6 +224,7 @@ def _with_attr(estimator, attr, value):
     """A shallow copy of a fitted estimator for one prediction (contexts shared, read only) with attr = value."""
     worker = object.__new__(type(estimator))
     worker.__dict__.update(estimator.__dict__)
+    worker.__dict__.pop("ctx_", None)  # an alias of members_, which the estimator may move to host memory
     setattr(worker, attr, value)
     return worker
 

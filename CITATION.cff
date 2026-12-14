@@ -8,8 +8,8 @@ authors:
 license: Apache-2.0
 repository-code: "https://github.com/GioOtto/LightPFN"
 url: "https://github.com/GioOtto/LightPFN"
-version: 2.0.0
-date-released: "2026-12-08"
+version: 2.0.2
+date-released: "2026-12-14"
 keywords:
   - tabular data
   - classification

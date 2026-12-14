@@ -2,6 +2,7 @@
 (chunk_cells), estimators encoded as one batch (batch_cells) and the folded model (LightPFN.folded).
 Run: python -m pytest tests/test_inference_paths.py -q"""
 
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -250,3 +251,78 @@ def test_gpu_rotbmm_and_colnorm_match_reference(padded, monkeypatch):
     assert "_rot_cache" in half.refine.__dict__ and "_rot_cache" in half.row.__dict__
     half.train()
     assert "_rot_cache" not in half.refine.__dict__ and "_rot_cache" not in half.row.__dict__
+
+
+def test_query_retry_offloads_the_remaining_contexts_first(monkeypatch):
+    """After a fit that left its contexts partly in host memory, an out-of-memory in predict moves the others there
+    and retries with the same block size; only a further failure makes the blocks smaller."""
+    from lightpfn.sklearn import retry_smaller_queries
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+    class Estimator:
+        chunk_rows, n_precision_fallbacks_ = 2048, 0
+
+        def __init__(self, *devices):
+            self.members_ = [(None, SimpleNamespace(dec_k=SimpleNamespace(device=torch.device(d)), stats={})) for d in devices]
+
+        def _offload_contexts(self, keep, shared_ids=None):
+            self.members_[:] = Estimator(*["cpu"] * len(self.members_)).members_
+
+    def run(est, fits):
+        calls = []
+
+        def predict(worker):
+            calls.append((worker.chunk_rows, [ctx.dec_k.device.type for _, ctx in worker.members_]))
+            if not fits(*calls[-1]):
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return "ok"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return retry_smaller_queries(est, "chunk_rows", predict, True), calls
+
+    host = ["cpu", "cpu", "cpu"]
+    est = Estimator("cpu", "cuda", "cuda")
+    assert run(est, lambda rows, devs: "cuda" not in devs) == ("ok", [(2048, ["cpu", "cuda", "cuda"]), (2048, host)])
+    assert not hasattr(est, "_oom_query_rows")
+    _, calls = run(Estimator("cpu", "cuda", "cuda"), lambda rows, devs: rows <= 512)
+    assert calls == [(2048, ["cpu", "cuda", "cuda"]), (2048, host), (512, host)]
+    _, calls = run(Estimator("cuda", "cuda"), lambda rows, devs: rows <= 512)  # contexts all on the GPU: as before
+    assert calls == [(2048, ["cuda", "cuda"]), (512, ["cuda", "cuda"])]
+    with pytest.raises(torch.OutOfMemoryError):
+        run(Estimator("cpu", "cuda"), lambda rows, devs: False)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/ROCm only")
+@pytest.mark.parametrize("head", ["classification", "quantiles"])
+def test_partly_offloaded_contexts_predict_after_out_of_memory(head, monkeypatch):
+    """Both estimators give the same predictions when the contexts left on the GPU go to host memory in predict."""
+    from lightpfn.regressor import LightPFNRegressor
+
+    torch.manual_seed(0)
+    model = LightPFN(Config(head=head)).eval()
+    rng = np.random.default_rng(0)
+    X, y = rng.standard_normal((120, 6), dtype=np.float32), np.arange(120) % 2
+    cls = head == "classification"
+    est = (LightPFNClassifier if cls else LightPFNRegressor)(
+        model=model, device="cuda", n_estimators=3, batch_cells=1).fit(X[:100], y[:100] if cls else X[:100, 0])
+    predict = (lambda: est.predict_proba(X[100:])) if cls else (lambda: est.predict_quantiles(X[100:]))
+    expected = predict()
+    engine = est if cls else getattr(est, "regressor_", est)
+    assert len(engine.members_) == 3
+    last = engine.members_[-1]
+    engine._offload_contexts(0)
+    engine.members_[-1] = last
+    name = "_predict_group_chunks" if cls else "_restore_ctx_gpu"
+    original, failed = getattr(type(engine), name), []
+
+    def once(self, *args, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(engine), name, once)
+    np.testing.assert_array_equal(predict(), expected)
+    assert failed and {m[-1].dec_k.device.type for m in engine.members_} == {"cpu"}

@@ -28,6 +28,7 @@ jobs:
           tests/test_sklearn_api.py tests/test_sklearn_context.py tests/test_inference_paths.py
           tests/test_model.py tests/test_model_variants.py tests/test_model_checkpoint.py
           tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py tests/test_warmup.py
+          tests/test_triton_ops.py
       - run: python -m build
 
   vulkan:

@@ -2,6 +2,22 @@
 
 All notable changes to this project are listed here. Versions follow [semantic versioning](https://semver.org/).
 
+## 2.0.2 (2026-12-14)
+
+Same weights and Hugging Face revision as 2.0.0 and 2.0.1. Predictions of the cases that worked in 2.0.1 are unchanged.
+
+- Fix crashes on CUDA with very wide tables and `max_features=None` (for example 10,000 features with the default
+  eight members), reported in [#5](https://github.com/GioOtto/LightPFN/issues/5). Several Triton kernels put a
+  dimension that grows with features times members on the second axis of the launch grid, which CUDA limits to 65,535.
+  Every such kernel now uses the first axis, which allows up to 2^31 - 1.
+- Fix the PyTorch fallbacks used when a Triton kernel cannot run: fp16 weights in the cell embedding, indexing of
+  uint16 ranks on CUDA, and attention batches above 65,535.
+- Fix out-of-memory errors in prediction when `fit` had already moved part of the encoded contexts to host memory,
+  for example `LightPFNRegressor` with 60,000 features on a 48 GB GPU. Prediction now moves the remaining contexts
+  too and loads them one at a time, with the same predictions.
+- The tests now cover the launch limits, the fallbacks and wide tables. `tests/test_triton_ops.py` is part of the
+  public tests and of the CI.
+
 ## 2.0.1 (2026-12-08)
 
 Same weights and Hugging Face revision as 2.0.0; predictions on finite inputs are unchanged.
