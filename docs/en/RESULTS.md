@@ -6,8 +6,16 @@
 
 The local LightPFN 2.0 evaluation uses the first official split of each TabArena task (51 tasks)
 and the BeyondArena `core2k lite` slice (142 tasks). The models use the package's GPU defaults.
-The ensemble size was selected on TabArena-Lite and the base GPU context budget on BeyondArena-Lite.
 [Paper and evaluation protocol](../../paper/LightPFN2_paper.pdf)
+
+### Official TabArena and BeyondArena runs
+
+The TabArena maintainers reran LightPFN 2 (2.0.0) with the official pipeline on all 816 TabArena-v0.1 splits and
+all 2,000 BeyondArena `core2k` splits: **1,619 Elo, 21st of 117** on TabArena and **1,214 Elo, 16th of 50** on
+BeyondArena ([autogluon/tabarena#779](https://github.com/autogluon/tabarena/pull/779)). Several inference defaults
+were chosen or checked on the Lite suites below: eight members, the regressor without residual boosting, the
+200,000-row base GPU context and its adaptive budget above that size, and the 500-feature screen. The network
+weights were selected on development data only.
 
 ### TabArena-Lite
 

@@ -39,7 +39,8 @@ pip install -e ".[dev,vulkan,train,eval]"  # everything, including priors and th
 python -m pytest -q tests/test_release.py tests/test_release_v2.py tests/test_regressor_api.py \
     tests/test_sklearn_api.py tests/test_sklearn_context.py tests/test_inference_paths.py \
     tests/test_model.py tests/test_model_variants.py tests/test_model_checkpoint.py \
-    tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py
+    tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py \
+    tests/test_warmup.py tests/test_triton_ops.py
 LIGHTPFN_VULKAN_ADAPTER=llvmpipe python -m pytest -q tests/test_vulkan.py   # needs the vulkan extra and Mesa's llvmpipe
 python -m pytest -q tests/                                                 # full suite, needs the train extra
 ```
@@ -89,7 +90,8 @@ pip install -e ".[dev,vulkan,train,eval]"  # tutto, compresi prior e harness di 
 python -m pytest -q tests/test_release.py tests/test_release_v2.py tests/test_regressor_api.py \
     tests/test_sklearn_api.py tests/test_sklearn_context.py tests/test_inference_paths.py \
     tests/test_model.py tests/test_model_variants.py tests/test_model_checkpoint.py \
-    tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py
+    tests/test_cat_adapter.py tests/test_one_pass.py tests/test_host_fastpath.py \
+    tests/test_warmup.py tests/test_triton_ops.py
 LIGHTPFN_VULKAN_ADAPTER=llvmpipe python -m pytest -q tests/test_vulkan.py   # serve l'extra vulkan e llvmpipe di Mesa
 python -m pytest -q tests/                                                 # suite completa, serve l'extra train
 ```

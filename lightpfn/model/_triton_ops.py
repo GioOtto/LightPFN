@@ -16,7 +16,7 @@ import weakref
 import torch
 import torch.nn.functional as F
 
-from lightpfn.model.layers import fuse_enabled
+from lightpfn.model.layers import fuse_enabled, sdpa
 
 HAS_TRITON = False
 triton = None
@@ -312,8 +312,10 @@ if HAS_TRITON:
         DO_NORM: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
         """Strided 3D (B, N, E) variant supporting non-contiguous row slices of (m, n_total, E) in place."""
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -373,8 +375,10 @@ if HAS_TRITON:
         N, nx_sb, nx_sn,
         H: tl.constexpr, D: tl.constexpr, E: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -394,8 +398,10 @@ if HAS_TRITON:
         N, nx_sb, nx_sn,
         H: tl.constexpr, D: tl.constexpr, E: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -421,8 +427,10 @@ if HAS_TRITON:
         N, eps, x_sb, x_sn, xout_sb, xout_sn, nxout_sb, nxout_sn,
         H: tl.constexpr, D: tl.constexpr, E: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -457,8 +465,10 @@ if HAS_TRITON:
         H: tl.constexpr, D: tl.constexpr, E: tl.constexpr, LK: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -510,9 +520,11 @@ if HAS_TRITON:
         BLOCK_N: tl.constexpr,
         M_TILE: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        pid_m = tl.program_id(1)
-        h = tl.program_id(2).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        pid_m = pid // n_blocks
+        pid_n = (pid % n_blocks).to(tl.int64)
+        h = tl.program_id(1).to(tl.int64)
 
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
@@ -579,8 +591,10 @@ if HAS_TRITON:
         H: tl.constexpr, D: tl.constexpr, E: tl.constexpr,
         APPLY_ROPE: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        mi = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        mi = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -729,9 +743,11 @@ if HAS_TRITON:
         out_stride_n, out_stride_h, out_stride_m,
         D: tl.constexpr, BLOCK_N: tl.constexpr, M_TILE: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        pid_m = tl.program_id(1)
-        h = tl.program_id(2).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        pid_m = pid // n_blocks
+        pid_n = (pid % n_blocks).to(tl.int64)
+        h = tl.program_id(1).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_d = tl.arange(0, D)
@@ -775,8 +791,10 @@ if HAS_TRITON:
         E: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        bm = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(nr, BLOCK_N)
+        pid = tl.program_id(0)
+        bm = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         b = bm // T_sub
         j_local = bm % T_sub
         j = col_start + j_local
@@ -904,8 +922,10 @@ if HAS_TRITON:
         HAS_PERM: tl.constexpr, HAS_VIEW: tl.constexpr,
         E: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        bm = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        bm = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         b = bm // T_sub
         j_local = bm % T_sub
         j = col_start + j_local
@@ -1024,8 +1044,10 @@ if HAS_TRITON:
         E: tl.constexpr, DO_RMS: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
         """x_out[j, n, :] = x[j, n, :] + v[n, :] and optional RMSNorm -> nx_out."""
-        pid_n = tl.program_id(0).to(tl.int64)
-        j = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(nr, BLOCK_N)
+        pid = tl.program_id(0)
+        j = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < nr
         offs_e = tl.arange(0, E)
@@ -1050,8 +1072,10 @@ if HAS_TRITON:
         L, q_sb, q_sl, q_col_off,
         H: tl.constexpr, D: tl.constexpr, HID: tl.constexpr, BLOCK_L: tl.constexpr,
     ):
-        pid_l = tl.program_id(0).to(tl.int64)
-        bh = tl.program_id(1).to(tl.int64)
+        l_blocks = tl.cdiv(L, BLOCK_L)
+        pid = tl.program_id(0)
+        bh = (pid // l_blocks).to(tl.int64)
+        pid_l = (pid % l_blocks).to(tl.int64)
         b = bh // H
         h = bh % H
         offs_l = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)
@@ -1082,8 +1106,10 @@ if HAS_TRITON:
         L, src_sb, src_sl, k_off, v_off,
         H: tl.constexpr, D: tl.constexpr, BLOCK_L: tl.constexpr,
     ):
-        pid_l = tl.program_id(0).to(tl.int64)
-        bh = tl.program_id(1).to(tl.int64)
+        l_blocks = tl.cdiv(L, BLOCK_L)
+        pid = tl.program_id(0)
+        bh = (pid // l_blocks).to(tl.int64)
+        pid_l = (pid % l_blocks).to(tl.int64)
         b = bh // H
         h = bh % H
         offs_l = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)
@@ -1172,8 +1198,10 @@ if HAS_TRITON:
         H: tl.constexpr, D: tl.constexpr, HALF_F: tl.constexpr,
         BLOCK_L: tl.constexpr,
     ):
-        pid_l = tl.program_id(0).to(tl.int64)
-        bh = tl.program_id(1).to(tl.int64)
+        l_blocks = tl.cdiv(L, BLOCK_L)
+        pid = tl.program_id(0)
+        bh = (pid // l_blocks).to(tl.int64)
+        pid_l = (pid % l_blocks).to(tl.int64)
         b = bh // H
         h = bh % H
         offs_l = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)
@@ -1220,8 +1248,10 @@ if HAS_TRITON:
         H: tl.constexpr, D: tl.constexpr, HALF_F: tl.constexpr,
         CHUNK_L: tl.constexpr, BLOCK_L: tl.constexpr,
     ):
-        pid_c = tl.program_id(0).to(tl.int64)
-        bh = tl.program_id(1).to(tl.int64)
+        pid = tl.program_id(0)
+        bh = (pid // n_chunks).to(tl.int64)
+        pid_c_i32 = pid % n_chunks
+        pid_c = pid_c_i32.to(tl.int64)
         b = bh // H
         h = bh % H
         offs_d = tl.arange(0, D)
@@ -1235,7 +1265,7 @@ if HAS_TRITON:
         sum_p = tl.zeros((HALF_F,), dtype=tl.float32)
         sum_m = tl.zeros((HALF_F,), dtype=tl.float32)
 
-        l_start = tl.program_id(0) * CHUNK_L
+        l_start = pid_c_i32 * CHUNK_L
         l_end = tl.minimum(l_start + CHUNK_L, L)
         base_ptr = KV_ptr + b * kv_sb
         for l0 in range(l_start, l_end, BLOCK_L):
@@ -1275,8 +1305,10 @@ if HAS_TRITON:
         Z_ptr, C_ptr, S1_ptr, S2_ptr, SC_ptr, SC2_ptr, V_ptr,
         N, KC: tl.constexpr, DH: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_d = tl.arange(0, DH)
@@ -1319,8 +1351,10 @@ if HAS_TRITON:
         x_sb, x_sn, nx_sb, nx_sn,
         E: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
-        pid_n = tl.program_id(0).to(tl.int64)
-        b = tl.program_id(1).to(tl.int64)
+        n_blocks = tl.cdiv(N, BLOCK_N)
+        pid = tl.program_id(0)
+        b = (pid // n_blocks).to(tl.int64)
+        pid_n = (pid % n_blocks).to(tl.int64)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask_n = offs_n < N
         offs_e = tl.arange(0, E)
@@ -1421,14 +1455,15 @@ def mlp_res_rmsnorm(nx: torch.Tensor, x: torch.Tensor, fc1, fc2, eps: float | No
             assert x.ndim == 3 and x.stride(2) == 1 and nx.stride(2) == 1
             Bm, N, _ = x.shape
             nxo = nx_out if do_norm else x_out
-            grid = (triton.cdiv(N, block_m), Bm)
-            _mlp_res_rmsnorm_3d_kernel[grid](
-                nx, x, w1_t, w2_t, x_out, nxo, N, eps_val,
-                nx.stride(0), nx.stride(1), x.stride(0), x.stride(1),
-                x_out.stride(0), x_out.stride(1), nxo.stride(0), nxo.stride(1),
-                E=E, H=H, DO_NORM=do_norm, BLOCK_N=block_m,
-                num_warps=num_warps, num_stages=num_stages,
-            )
+            if Bm > 0 and N > 0:
+                grid = (triton.cdiv(N, block_m) * Bm,)
+                _mlp_res_rmsnorm_3d_kernel[grid](
+                    nx, x, w1_t, w2_t, x_out, nxo, N, eps_val,
+                    nx.stride(0), nx.stride(1), x.stride(0), x.stride(1),
+                    x_out.stride(0), x_out.stride(1), nxo.stride(0), nxo.stride(1),
+                    E=E, H=H, DO_NORM=do_norm, BLOCK_N=block_m,
+                    num_warps=num_warps, num_stages=num_stages,
+                )
         return (x_out, nx_out) if do_norm else x_out
     except Exception as exc:
         if _is_oom(exc):
@@ -1499,9 +1534,11 @@ def qproj_split(nx: torch.Tensor, q_lin, q_buf: torch.Tensor, H: int, D: int) ->
         return _eager_qproj_split(nx, q_lin, q_buf, H, D)
     try:
         Bm, N, E = nx.shape
+        if Bm == 0 or N == 0:
+            return q_buf
         wq_t = _match_w(q_lin.weight, nx.dtype)
         block_n = 64
-        grid = (triton.cdiv(N, block_n), Bm)
+        grid = (triton.cdiv(N, block_n) * Bm,)
         _qproj_split_kernel[grid](
             nx, wq_t, q_buf, N, nx.stride(0), nx.stride(1),
             H=H, D=D, E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(nx.device, 2),
@@ -1529,9 +1566,11 @@ def kvproj_split(nx: torch.Tensor, kv_lin, k_buf: torch.Tensor, v_buf: torch.Ten
         return _eager_kvproj_split(nx, kv_lin, k_buf, v_buf, H, D)
     try:
         Bm, N, E = nx.shape
+        if Bm == 0 or N == 0:
+            return k_buf, v_buf
         wk_t, wv_t = cached_kv_split_wt(kv_lin.weight, nx.dtype)
         block_n = 64
-        grid = (triton.cdiv(N, block_n), Bm)
+        grid = (triton.cdiv(N, block_n) * Bm,)
         _kvproj_split_kernel[grid](
             nx, wk_t, wv_t, k_buf, v_buf, N, nx.stride(0), nx.stride(1),
             H=H, D=D, E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(nx.device, 2),
@@ -1576,9 +1615,11 @@ def out4d_res_rmsnorm(o4: torch.Tensor, x: torch.Tensor, out_lin, eps: float | N
             x_out = x
         if nx_out is None:
             nx_out = torch.empty_like(x)
+        if Bm == 0 or N == 0:
+            return x_out, nx_out
         eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
         block_n = 64
-        grid = (triton.cdiv(N, block_n), Bm)
+        grid = (triton.cdiv(N, block_n) * Bm,)
         _out4d_res_rmsnorm_kernel[grid](
             o4, x, wo_t, x_out, nx_out, N, eps_val,
             x.stride(0), x.stride(1), x_out.stride(0), x_out.stride(1), nx_out.stride(0), nx_out.stride(1),
@@ -1605,7 +1646,7 @@ def _eager_col_attn_out_res_rmsnorm(
     q = F.linear(nx, wq).view(Bm, N, H, D).transpose(1, 2)
     k_ = kh if kh.dtype == dt else kh.to(dt)
     v_ = vh if vh.dtype == dt else vh.to(dt)
-    o4 = F.scaled_dot_product_attention(q, k_, v_)
+    o4 = sdpa(q, k_, v_)
     delta = F.linear(o4.transpose(1, 2).reshape(Bm, N, E), wo)
     x_new = (x.float() + delta.float()).to(dt)
     if x_out is None:
@@ -1638,13 +1679,15 @@ def col_attn_out_res_rmsnorm(
             x_out = x
         if nx_out is None:
             nx_out = nx
+        if Bm == 0 or N == 0:
+            return x_out, nx_out
         eps_val = torch.finfo(torch.float32).eps if eps1 is None else float(eps1)
         cc, smem = _device_caps(x.device)
         if N >= 256 and E == 128 and cc >= (8, 0) and smem >= (96 << 10):
             block_n, num_warps, num_stages = 128, 8, 1
         else:
             block_n, num_warps, num_stages = 64, 4, _cap_stages(x.device, 2)
-        grid = (triton.cdiv(N, block_n), Bm)
+        grid = (triton.cdiv(N, block_n) * Bm,)
         _col_attn_out_res_rmsnorm_kernel[grid](
             x, nx, kh_t, vh_t, wq_t, wo_t, x_out, nx_out,
             N, eps_val, 1.0 / math.sqrt(D),
@@ -1678,7 +1721,7 @@ def _eager_bcast_attn_k4(q_buf: torch.Tensor, ks: torch.Tensor, vs: torch.Tensor
     q4 = q.permute(1, 2, 0, 3)  # (N, H, m, D)
     k4 = ks.float().expand(N, -1, -1, -1)
     v4 = vs.float().expand(N, -1, -1, -1)
-    o = F.scaled_dot_product_attention(q4, k4, v4).to(dt).permute(2, 0, 1, 3).reshape(m, N, E)
+    o = sdpa(q4, k4, v4).to(dt).permute(2, 0, 1, 3).reshape(m, N, E)
     if out is None:
         return o
     out.copy_(o)
@@ -1697,12 +1740,14 @@ def bcast_attn_k4(q_buf: torch.Tensor, ks: torch.Tensor, vs: torch.Tensor,
         E = H * D
         if out is None:
             out = torch.empty((m, N, E), device=q_buf.device, dtype=q_buf.dtype)
+        if m == 0 or N == 0:
+            return out
         ks_sn = 0 if ks.shape[0] == 1 else ks.stride(0)
         vs_sn = 0 if vs.shape[0] == 1 else vs.stride(0)
         apply_rope = cos is not None and sin is not None
         block_n = 32 if N <= 256 else 64
         m_tile = 32
-        grid = (triton.cdiv(N, block_n), triton.cdiv(m, m_tile), H)
+        grid = (triton.cdiv(N, block_n) * triton.cdiv(m, m_tile), H)
         _bcast_attn_k4_kernel[grid](
             q_buf, ks, vs, cos if apply_rope else q_buf, sin if apply_rope else q_buf, out,
             m, N,
@@ -1761,12 +1806,14 @@ def bcast_out_res_rmsnorm_k4(
             x_out = x
         if nx_out is None:
             nx_out = torch.empty_like(x)
+        if m == 0 or N == 0:
+            return x_out, nx_out
         ks_sn = 0 if ks.shape[0] == 1 else ks.stride(0)
         vs_sn = 0 if vs.shape[0] == 1 else vs.stride(0)
         apply_rope = cos is not None and sin is not None
         eps_val = torch.finfo(torch.float32).eps if eps1 is None else float(eps1)
         block_n = 64
-        grid = (triton.cdiv(N, block_n), m)
+        grid = (triton.cdiv(N, block_n) * m,)
         _bcast_out_res_rmsnorm_k4_kernel[grid](
             q_buf, ks, vs, cos if apply_rope else q_buf, sin if apply_rope else q_buf,
             x, wo_t, x_out, nx_out,
@@ -1803,7 +1850,7 @@ def _eager_gather_attn_q4(
     if ks is not None and vs is not None:
         k = torch.cat([ks.float(), k], dim=2)
         v = torch.cat([vs.float(), v], dim=2)
-    o = F.scaled_dot_product_attention(qs.float(), k, v).to(qs.dtype).transpose(1, 2).reshape(N, 4, E)
+    o = sdpa(qs.float(), k, v).to(qs.dtype).transpose(1, 2).reshape(N, 4, E)
     if out is None:
         return o
     out.copy_(o)
@@ -1828,6 +1875,8 @@ def gather_attn_q4(
         has_self = ks is not None and vs is not None
         if out is None:
             out = torch.empty((N, 4, E), device=qs.device, dtype=qs.dtype)
+        if N == 0:
+            return out
         block_n = 32 if N <= 4096 else 64
         num_warps = 4 if block_n == 32 else 8
         grid = (triton.cdiv(N, block_n), H)
@@ -1883,9 +1932,11 @@ def rope_perm_kv(kvq: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
         if v_col_off is None:
             v_col_off = H * D
         assert k_out.stride() == v_out.stride() and k_out.stride(3) == 1
+        if m == 0 or N == 0:
+            return k_out, v_out
         block_n = 32 if N <= 256 else 64
         m_tile = 32
-        grid = (triton.cdiv(N, block_n), triton.cdiv(m, m_tile), H)
+        grid = (triton.cdiv(N, block_n) * triton.cdiv(m, m_tile), H)
         _rope_perm_kv_kernel[grid](
             kvq, cos, sin, k_out, v_out,
             m, N, kvq.stride(0), kvq.stride(1), k_col_off, v_col_off,
@@ -1930,10 +1981,12 @@ def add_rowvec_rmsnorm(x_mne: torch.Tensor, v_ne: torch.Tensor, eps: float | Non
             x_out = x_mne
         if do_rms and nx_out is None:
             nx_out = torch.empty_like(x_mne)
+        if m == 0 or nr == 0:
+            return (x_out, nx_out) if do_rms else x_out
         eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
         block_n = 64
         nxo = nx_out if do_rms else x_out
-        grid = (triton.cdiv(nr, block_n), m)
+        grid = (triton.cdiv(nr, block_n) * m,)
         _add_rowvec_rmsnorm_kernel[grid](
             x_mne, v_ne, x_out, nxo,
             nr, eps_val,
@@ -1962,6 +2015,56 @@ def can_fuse_cell_embed(cells_mod, dtype: torch.dtype, d, catg, stride: int, all
             and cells_mod.fourier.weight.shape[0] in (64, 128))
 
 
+def _index_u16_as_unit_float(t: torch.Tensor, flat: torch.Tensor, vb: int | None = None) -> torch.Tensor:
+    """Index a uint16 (or numeric) rank tensor along the last dim safely on CUDA (no index_cuda for UInt16)."""
+    src = t.view(torch.int16) if t.dtype == torch.uint16 else t
+    sel = src[vb, :, flat] if vb is not None else src[:, flat]
+    if t.dtype == torch.uint16:
+        return (sel.to(torch.int32) & 0xFFFF).float() * (1.0 / 65535.0)
+    return sel.float() * (1.0 / 65535.0)
+
+
+def _eager_embed_cells(cells_mod, zg: torch.Tensor, rg: torch.Tensor, ng: torch.Tensor,
+                       cg: torch.Tensor | None, dtype: torch.dtype) -> torch.Tensor:
+    """Dtype-safe eager CellEmbedder matching the fused Triton kernel regardless of autocast or fp16 weights."""
+    E = cells_mod.fourier.weight.shape[0]
+    wf = cells_mod.fourier.weight
+    wf = wf if wf.dtype == dtype else wf.to(dtype)
+    bf = cells_mod.fourier.bias
+    if bf is not None and bf.dtype != dtype:
+        bf = bf.to(dtype)
+    wm = cells_mod.meta.weight
+    wm = wm if wm.dtype == dtype else wm.to(dtype)
+    bm = cells_mod.meta.bias
+    if bm is not None and bm.dtype != dtype:
+        bm = bm.to(dtype)
+    with torch.autocast(zg.device.type, enabled=False):
+        if cg is not None and hasattr(cells_mod, "cat_fourier"):
+            freq = torch.where(cg[..., None], cells_mod.cat_freq.float(), cells_mod.freq.float())
+            ang = zg[..., None] * freq
+            s, c = ang.sin(), ang.cos()
+            cm = cg[..., None]
+            num = torch.cat([s.masked_fill(cm, 0.0).sum(-2), c.masked_fill(cm, 0.0).sum(-2)], -1).to(dtype)
+            cat = torch.cat([s.masked_fill(~cm, 0.0).sum(-2), c.masked_fill(~cm, 0.0).sum(-2)], -1).to(dtype)
+            wcf = cells_mod.cat_fourier.weight
+            wcf = wcf if wcf.dtype == dtype else wcf.to(dtype)
+            bcf = cells_mod.cat_fourier.bias
+            if bcf is not None and bcf.dtype != dtype:
+                bcf = bcf.to(dtype)
+            value = F.linear(num, wf, bf).float() + F.linear(cat, wcf, bcf).float()
+        else:
+            ang = zg[..., None] * cells_mod.freq.float()
+            feat = torch.cat([ang.sin().sum(-2), ang.cos().sum(-2)], -1).to(dtype)
+            value = F.linear(feat, wf, bf).float()
+        k = torch.pi * 2.0 ** torch.arange(cells_mod.n_ecdf_freq, device=zg.device, dtype=torch.float32)
+        rang = rg[..., None] * k
+        meta = torch.cat([zg, ng, rang.sin().flatten(-2), rang.cos().flatten(-2)], -1).to(dtype)
+        acc = value + F.linear(meta, wm, bm).float()
+        ln_w = cells_mod.norm.weight.float() if cells_mod.norm.weight is not None else None
+        ln_b = cells_mod.norm.bias.float() if cells_mod.norm.bias is not None else None
+        return F.layer_norm(acc, (E,), ln_w, ln_b, float(cells_mod.norm.eps)).to(dtype)
+
+
 def _eager_fused_cell_embed_mne(
     X_slice: torch.Tensor, r_slice: torch.Tensor, mean: torch.Tensor, std: torch.Tensor,
     perm: torch.Tensor | None, cells_mod, dtype: torch.dtype, lbl: torch.Tensor | None,
@@ -1984,28 +2087,36 @@ def _eager_fused_cell_embed_mne(
     else:
         gidx = gidx[None].expand(B, T_sub, 3)
     view_list = view.tolist() if has_view else None
-    parts = []
-    for b in range(B):
-        flat = gidx[b].reshape(-1)
-        if has_view:
-            vb = int(view_list[b])
-            xf = X_slice[vb, :, flat].float()
-            mu = mean[vb, flat].float()[None]
-            sd = std[vb, flat].float()[None]
-            r = r_slice[vb, :, flat].float() * (1.0 / 65535.0)
-        else:
-            xf = X_slice[:, flat].float()
-            mu = mean[flat].float()[None]
-            sd = std[flat].float()[None]
-            r = r_slice[:, flat].float() * (1.0 / 65535.0)
-        nan = torch.isnan(xf)
-        z = torch.where(nan | (sd == 0.0), 0.0, 5.0 * torch.tanh((xf - mu) / (sd + 1e-6) * 0.2))
-        z = z.view(1, nr, T_sub, 3)
-        r = r.view(1, nr, T_sub, 3)
-        nan_f = nan.float().view(1, nr, T_sub, 3)
-        with torch.autocast(X_slice.device.type, enabled=False):
-            parts.append(cells_mod._embed_num(z, r, nan_f)[0].to(dtype))  # (nr, T_sub, E)
-    out = torch.stack(parts, 0)  # (B, nr, T_sub, E)
+    t_chunk = max(1, 262_144 // max(1, nr))
+    if B == 0 or nr == 0 or T_sub == 0:
+        out = torch.empty((B, nr, T_sub, E), device=X_slice.device, dtype=dtype)
+    else:
+        parts = []
+        for b in range(B):
+            vb = int(view_list[b]) if has_view else None
+            sub_parts = []
+            for c0 in range(0, T_sub, t_chunk):
+                c1 = min(T_sub, c0 + t_chunk)
+                tc = c1 - c0
+                flat = gidx[b, c0:c1].reshape(-1)
+                if has_view:
+                    xf = X_slice[vb, :, flat].float()
+                    mu = mean[vb, flat].float()[None]
+                    sd = std[vb, flat].float()[None]
+                    r = _index_u16_as_unit_float(r_slice, flat, vb=vb)
+                else:
+                    xf = X_slice[:, flat].float()
+                    mu = mean[flat].float()[None]
+                    sd = std[flat].float()[None]
+                    r = _index_u16_as_unit_float(r_slice, flat, vb=None)
+                nan = torch.isnan(xf)
+                z = torch.where(nan | (sd == 0.0), 0.0, 5.0 * torch.tanh((xf - mu) / (sd + 1e-6) * 0.2))
+                z = z.view(1, nr, tc, 3)
+                r = r.view(1, nr, tc, 3)
+                nan_f = nan.float().view(1, nr, tc, 3)
+                sub_parts.append(_eager_embed_cells(cells_mod, z, r, nan_f, None, dtype)[0])  # (nr, tc, E)
+            parts.append(sub_parts[0] if len(sub_parts) == 1 else torch.cat(sub_parts, dim=1))
+        out = torch.stack(parts, 0)  # (B, nr, T_sub, E)
     if lbl is not None:
         lbl3 = lbl[None] if lbl.ndim == 2 else lbl
         out = (out.float() + lbl3[:, :, None, :].float()).to(dtype)
@@ -2087,19 +2198,20 @@ def fused_cell_embed_mne(
         else:
             lbl_t = out_buf
         block_n = 64
-        grid = (triton.cdiv(nr, block_n), B * T_sub)
-        _fused_cell_embed_kernel[grid](
-            X_slice, r_slice, mean, std, perm_t, view_t,
-            freq, w_sin, w_cos, w_m0, w_m1,
-            cells_mod.norm.weight, cells_mod.norm.bias, lbl_t,
-            out_buf, nx_buf if do_rms else out_buf,
-            B, nr, m, col_start, T_sub,
-            x_sb, x_sn, r_sb, r_sn, m_sb,
-            out_sb, out_sm,
-            float(cells_mod.norm.eps), eps_r,
-            HAS_PERM=has_perm, HAS_VIEW=has_view, HAS_LBL=has_lbl, DO_RMS=do_rms,
-            E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(X_slice.device, 2),
-        )
+        if nr > 0 and B * T_sub > 0:
+            grid = (triton.cdiv(nr, block_n) * (B * T_sub),)
+            _fused_cell_embed_kernel[grid](
+                X_slice, r_slice, mean, std, perm_t, view_t,
+                freq, w_sin, w_cos, w_m0, w_m1,
+                cells_mod.norm.weight, cells_mod.norm.bias, lbl_t,
+                out_buf, nx_buf if do_rms else out_buf,
+                B, nr, m, col_start, T_sub,
+                x_sb, x_sn, r_sb, r_sn, m_sb,
+                out_sb, out_sm,
+                float(cells_mod.norm.eps), eps_r,
+                HAS_PERM=has_perm, HAS_VIEW=has_view, HAS_LBL=has_lbl, DO_RMS=do_rms,
+                E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(X_slice.device, 2),
+            )
         return (out_buf, nx_buf) if do_rms else out_buf
     except Exception as exc:
         if _is_oom(exc):
@@ -2127,26 +2239,32 @@ def _eager_fused_cell_embed_zrn(
     E = cells_mod.fourier.weight.shape[0]
     j = torch.arange(col_start, col_end, device=z.device)
     gidx = torch.stack([(j + o) % M for o in cells_mod.offsets], dim=-1)  # (T_sub, 3)
-    z_src = z[view] if view is not None else (z.expand(B, N, -1) if B_in == 1 else z)
-    r_src = r[view] if view is not None else (r.expand(B, N, -1) if B_in == 1 else r)
-    n_src = nan[view] if view is not None else (nan.expand(B, N, -1) if B_in == 1 else nan)
-    if perm is not None:
-        gidx_b = perm[:, gidx]  # (B, T_sub, 3)
-        flat = gidx_b.view(B, 1, T_sub * 3).expand(B, N, T_sub * 3)
-        zg = torch.gather(z_src, 2, flat).float().view(B, N, T_sub, 3)
-        rg = torch.gather(r_src, 2, flat).float().view(B, N, T_sub, 3)
-        ng = torch.gather(n_src, 2, flat).float().view(B, N, T_sub, 3)
+    view_list = view.tolist() if view is not None else None
+    has_cat = cat_mask is not None and hasattr(cells_mod, "cat_fourier")
+    t_chunk = max(1, 262_144 // max(1, N))
+    if B == 0 or N == 0 or T_sub == 0:
+        out = torch.empty((B, N, T_sub, E), device=z.device, dtype=dtype)
     else:
-        flat = gidx.reshape(-1)
-        zg = z_src[:, :, flat].float().view(B, N, T_sub, 3)
-        rg = r_src[:, :, flat].float().view(B, N, T_sub, 3)
-        ng = n_src[:, :, flat].float().view(B, N, T_sub, 3)
-    with torch.autocast(z.device.type, enabled=False):
-        if cat_mask is not None and hasattr(cells_mod, "cat_fourier"):
-            cg = cat_mask[:, gidx.reshape(-1)].bool().view(B, 1, T_sub, 3)
-            out = cells_mod._embed_cat(zg, rg, ng, cg).to(dtype)
-        else:
-            out = cells_mod._embed_num(zg, rg, ng).to(dtype)
+        parts = []
+        for b in range(B):
+            vb = int(view_list[b]) if view_list is not None else (0 if B_in == 1 else b)
+            zb = z[vb]
+            rb = r[vb]
+            nb = nan[vb]
+            cat_b = (cat_mask[b] if cat_mask.shape[0] > 1 else cat_mask[0]) if has_cat else None
+            sub_parts = []
+            for c0 in range(0, T_sub, t_chunk):
+                c1 = min(T_sub, c0 + t_chunk)
+                tc = c1 - c0
+                g_c = gidx[c0:c1]  # (tc, 3)
+                flat = (perm[b, g_c] if perm is not None else g_c).reshape(-1)
+                zg = zb[:, flat].float().view(1, N, tc, 3)
+                rg = rb[:, flat].float().view(1, N, tc, 3)
+                ng = nb[:, flat].float().view(1, N, tc, 3)
+                cg = cat_b[g_c.reshape(-1)].bool().view(1, 1, tc, 3) if has_cat else None
+                sub_parts.append(_eager_embed_cells(cells_mod, zg, rg, ng, cg, dtype)[0])  # (N, tc, E)
+            parts.append(sub_parts[0] if len(sub_parts) == 1 else torch.cat(sub_parts, dim=1))
+        out = torch.stack(parts, 0)  # (B, N, T_sub, E)
     if lbl is not None:
         out = (out.float() + lbl[:, :, None, :].float()).to(dtype)
     if layout == "mbne":
@@ -2231,22 +2349,23 @@ def fused_cell_embed_zrn(
         r_sb = r.stride(0) if has_view else (0 if (B_in == 1 and B > 1) else r.stride(0))
         n_sb = nan.stride(0) if has_view else (0 if (B_in == 1 and B > 1) else nan.stride(0))
         block_n = 64
-        grid = (triton.cdiv(N, block_n), B * T_sub)
-        _fused_cell_embed_zrn_kernel[grid](
-            z, r, nan, cat_i8, perm_t, view_t,
-            freq, cat_freq if has_cat else freq,
-            w_sin, w_cos, cw_sin if has_cat else w_sin, cw_cos if has_cat else w_cos, w_m0, w_m1,
-            cells_mod.norm.weight, cells_mod.norm.bias, lbl_t,
-            out_buf, nx_buf if do_rms else out_buf,
-            B, N, M, col_start, T_sub,
-            z_sb, z.stride(1), z.stride(2),
-            r_sb, r.stride(1), r.stride(2),
-            n_sb, nan.stride(1), nan.stride(2),
-            out_sb, out_sm, out_sn,
-            float(cells_mod.norm.eps), eps_r,
-            HAS_CAT=has_cat, HAS_LBL=has_lbl, DO_RMS=do_rms, HAS_PERM=has_perm, HAS_VIEW=has_view,
-            E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(z.device, 2),
-        )
+        if N > 0 and B * T_sub > 0:
+            grid = (triton.cdiv(N, block_n) * (B * T_sub),)
+            _fused_cell_embed_zrn_kernel[grid](
+                z, r, nan, cat_i8, perm_t, view_t,
+                freq, cat_freq if has_cat else freq,
+                w_sin, w_cos, cw_sin if has_cat else w_sin, cw_cos if has_cat else w_cos, w_m0, w_m1,
+                cells_mod.norm.weight, cells_mod.norm.bias, lbl_t,
+                out_buf, nx_buf if do_rms else out_buf,
+                B, N, M, col_start, T_sub,
+                z_sb, z.stride(1), z.stride(2),
+                r_sb, r.stride(1), r.stride(2),
+                n_sb, nan.stride(1), nan.stride(2),
+                out_sb, out_sm, out_sn,
+                float(cells_mod.norm.eps), eps_r,
+                HAS_CAT=has_cat, HAS_LBL=has_lbl, DO_RMS=do_rms, HAS_PERM=has_perm, HAS_VIEW=has_view,
+                E=E, BLOCK_N=block_n, num_warps=4, num_stages=_cap_stages(z.device, 2),
+            )
         return (out_buf, nx_buf) if do_rms else out_buf
     except Exception as exc:
         if _is_oom(exc):
@@ -2298,8 +2417,10 @@ def split_softmax_scaling(
         b2 = scaling_mod.mod[2].bias.contiguous()
         if out is None:
             out = torch.empty((B, H, L, D), device=q_src.device, dtype=dt)
+        if L == 0 or B * H == 0:
+            return out
         block_l = 64
-        grid = (triton.cdiv(L, block_l), B * H)
+        grid = (triton.cdiv(L, block_l) * (B * H),)
         _split_softmax_scaling_kernel[grid](
             q_src, base, w1_t, b1, w2_t, b2, out,
             L, q_src.stride(0), q_src.stride(1), q_col_off,
@@ -2349,8 +2470,10 @@ def kv_split_2d(
             k_out = torch.empty((B, H, L, D), device=src.device, dtype=src.dtype)
         if v_out is None:
             v_out = torch.empty((B, H, L, D), device=src.device, dtype=src.dtype)
+        if L == 0 or B * H == 0:
+            return k_out, v_out
         block_l = 64
-        grid = (triton.cdiv(L, block_l), B * H)
+        grid = (triton.cdiv(L, block_l) * (B * H),)
         _kv_split_2d_kernel[grid](
             src, k_out, v_out, L, src.stride(0), src.stride(1), k_col_off, v_col_off,
             H=H, D=D, BLOCK_L=block_l, num_warps=4, num_stages=_cap_stages(src.device, 2),
@@ -2503,8 +2626,10 @@ def hedgehog_attend(q_raw: torch.Tensor, attn_mod, kv_state: torch.Tensor, k_mea
         km = k_mean.float().contiguous()
         if out is None:
             out = torch.empty_like(q_raw)
+        if L == 0 or B * H == 0:
+            return out
         block_l = 64
-        grid = (triton.cdiv(L, block_l), B * H)
+        grid = (triton.cdiv(L, block_l) * (B * H),)
         _hedgehog_attend_kernel[grid](
             q_raw, w_eff, fb, kvs, km, out,
             L, q_raw.stride(0), q_raw.stride(1),
@@ -2555,7 +2680,7 @@ def hedgehog_build_state_kv(kv_raw: torch.Tensor, attn_mod, k_col_off: int = 0, 
         n_chunks = triton.cdiv(L, chunk_l)
         pkvs = torch.empty((B, H, n_chunks, F_dim, D), device=kv_raw.device, dtype=torch.float32)
         pkm = torch.empty((B, H, n_chunks, F_dim), device=kv_raw.device, dtype=torch.float32)
-        grid = (n_chunks, B * H)
+        grid = (n_chunks * (B * H),)
         _hedgehog_build_state_partial_kernel[grid](
             kv_raw, w_eff, fb, pkvs, pkm,
             L, kv_raw.stride(0), kv_raw.stride(1), k_col_off, v_col_off, n_chunks,
@@ -2601,8 +2726,10 @@ def pack_reg_moments_v(
         B, N = zf.shape
         kc = c.shape[0]
         v = torch.empty((B, N, head_dim), device=zf.device, dtype=dtype)
+        if N == 0 or B == 0:
+            return v
         block_n = 256
-        grid = (triton.cdiv(N, block_n), B)
+        grid = (triton.cdiv(N, block_n) * B,)
         _pack_reg_moments_v_kernel[grid](
             zf.contiguous(), c.contiguous(), s1.reshape(B).contiguous(), s2.reshape(B).contiguous(),
             sc.reshape(B, kc).contiguous(), sc2.reshape(B, kc).contiguous(), v,
@@ -2633,9 +2760,11 @@ def rmsnorm_3d(x: torch.Tensor, eps: float | None, out: torch.Tensor | None = No
         Bm, N, E = x.shape
         if out is None:
             out = torch.empty((Bm, N, E), device=x.device, dtype=x.dtype)
+        if Bm == 0 or N == 0:
+            return out
         eps_val = torch.finfo(torch.float32).eps if eps is None else float(eps)
         block_n = 64
-        grid = (triton.cdiv(N, block_n), Bm)
+        grid = (triton.cdiv(N, block_n) * Bm,)
         _rmsnorm_3d_kernel[grid](
             x, out, N, eps_val,
             x.stride(0), x.stride(1), out.stride(0), out.stride(1),

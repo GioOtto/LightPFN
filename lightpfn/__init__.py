@@ -1,6 +1,6 @@
 """LightPFN: compact tabular inference, pretrained only on synthetic data."""
 
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 __all__ = ["Config", "LightPFN", "LightPFNClassifier", "LightPFNRegressor", "load_model", "load_pretrained", "save_model", "warmup", "__version__"]
 
 

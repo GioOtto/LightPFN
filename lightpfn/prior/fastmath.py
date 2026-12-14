@@ -347,7 +347,11 @@ def fast_extratrees_oob(X, Y, *, n_estimators=25, max_depth=None, min_samples_le
         Y64 = Y64.reshape(-1, 1)
     n_samples, n_features = X32.shape
     n_outputs = Y64.shape[1]
-    n_classes = np.ones(n_outputs, dtype=np.intp)
+    tree_args = (n_features, np.ones(n_outputs, dtype=np.intp), n_outputs)
+    try:
+        Tree(*tree_args)
+    except TypeError:  # scikit-learn 1.10 adds the category count of each feature, -1 for numeric ones
+        tree_args += (np.full(n_features, -1, dtype=np.intp),)
     min_samples_split = max(2, 2 * min_samples_leaf)
     md = _MAX_INT32 if max_depth is None else max_depth
     rs = np.random.RandomState(random_state)
@@ -361,7 +365,7 @@ def fast_extratrees_oob(X, Y, *, n_estimators=25, max_depth=None, min_samples_le
         sw = counts.astype(np.float64)
         crit = MSE(n_outputs, n_samples)
         spl = RandomSplitter(crit, n_features, min_samples_leaf, 0.0, np.random.RandomState(tree_seed), None)
-        tree = Tree(n_features, n_classes, n_outputs)
+        tree = Tree(*tree_args)
         builder = DepthFirstTreeBuilder(spl, min_samples_split, min_samples_leaf, 0.0, md, 0.0)
         builder.build(tree, X_build, Y64, sw, None)
         unsampled = np.flatnonzero(counts == 0)
